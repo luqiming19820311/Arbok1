@@ -329,16 +329,23 @@ export function resolveCloudAsrTranscriptionUrl(
 
   if (provider === "doubao") {
     if (
-      /\/auc\/bigmodel\/recognize\/flash$/i.test(trimmed) ||
+      /\/auc\/bigmodel\/(?:recognize\/flash|submit|query)$/i.test(trimmed) ||
       /\/(?:audio\/)?transcriptions$/i.test(trimmed)
     ) {
       return trimmed;
     }
     if (/bytedance\.com|volces\.com|bytepluses\.com/i.test(trimmed)) {
-      if (/\/api\/v3$/i.test(trimmed)) {
-        return `${trimmed}/auc/bigmodel/recognize/flash`;
+      const apiV3Base = /\/api\/v3$/i.test(trimmed)
+        ? trimmed
+        : `${trimmed}/api/v3`;
+      const normalizedModel = (model || "").trim().toLowerCase();
+      if (
+        normalizedModel.startsWith("volc.") &&
+        !normalizedModel.includes("turbo")
+      ) {
+        return `${apiV3Base}/auc/bigmodel/submit`;
       }
-      return `${trimmed}/api/v3/auc/bigmodel/recognize/flash`;
+      return `${apiV3Base}/auc/bigmodel/recognize/flash`;
     }
   }
 
@@ -553,51 +560,50 @@ export async function transcribeChunkWithCloudApi(
     return parseOpenAiAsrResponseBody(await res.text(), fallbackSpanSec);
   }
 
-  // 2. Volcengine Doubao V3 Flash ASR: JSON + base64 audio + X-Api-* headers
+  // 2. Volcengine Doubao V3 ASR (Flash volc.bigasr.auc_turbo + Standard async volc.seedasr.auc / volc.bigasr.auc with auto-fallback)
   if (
     options.provider === "doubao" &&
-    /\/auc\/bigmodel\/recognize\/flash$/i.test(endpoint)
+    /\/auc\/bigmodel\/(?:recognize\/flash|submit)$/i.test(endpoint)
   ) {
     const creds = parseDoubaoAsrCredentials(options.apiKey || "");
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "X-Api-Resource-Id": "volc.bigasr.auc_turbo",
-      "X-Api-Request-Id": crypto.randomUUID(),
-      "X-Api-Sequence": "-1",
+    const apiV3Base = endpoint.replace(
+      /\/auc\/bigmodel\/(?:recognize\/flash|submit)$/i,
+      ""
+    );
+    const explicitResource = model.startsWith("volc.") ? model : "";
+    const candidateResources = Array.from(
+      new Set(
+        explicitResource
+          ? [
+              explicitResource,
+              "volc.bigasr.auc_turbo",
+              "volc.seedasr.auc",
+              "volc.bigasr.auc",
+            ]
+          : ["volc.bigasr.auc_turbo", "volc.seedasr.auc", "volc.bigasr.auc"]
+      )
+    );
+
+    const buildDoubaoHeaders = (
+      resourceId: string,
+      requestId: string
+    ): Record<string, string> => {
+      const h: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Api-Resource-Id": resourceId,
+        "X-Api-Request-Id": requestId,
+        "X-Api-Sequence": "-1",
+      };
+      if (creds.appKey && creds.accessKey) {
+        h["X-Api-App-Key"] = creds.appKey;
+        h["X-Api-Access-Key"] = creds.accessKey;
+      } else if (creds.apiKey) {
+        h["X-Api-Key"] = creds.apiKey;
+      }
+      return h;
     };
-    if (creds.appKey && creds.accessKey) {
-      headers["X-Api-App-Key"] = creds.appKey;
-      headers["X-Api-Access-Key"] = creds.accessKey;
-    } else if (creds.apiKey) {
-      headers["X-Api-Key"] = creds.apiKey;
-    }
 
-    const res = await safeFetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        user: { uid: "arbok-user" },
-        audio: { data: audioBytes.toString("base64") },
-        request: {
-          model_name: model || "bigmodel",
-          enable_itn: true,
-          enable_punc: true,
-          show_utterances: true,
-        },
-      }),
-      signal: options.signal,
-    });
-
-    const apiStatusCode = res.headers.get("x-api-status-code");
-    const apiStatusMsg = res.headers.get("x-api-message");
-    if (!res.ok || (apiStatusCode && apiStatusCode !== "20000000")) {
-      const bodySnippet = (await res.text()).slice(0, 260);
-      throw new Error(
-        `云端 ASR (${preset.label}) 请求失败 (${res.status}${apiStatusCode ? ` / ${apiStatusCode}` : ""})：${apiStatusMsg || bodySnippet}`
-      );
-    }
-
-    const payload = (await res.json()) as {
+    const parseDoubaoPayload = (payload: {
       result?: {
         text?: string;
         utterances?: Array<{
@@ -607,24 +613,163 @@ export async function transcribeChunkWithCloudApi(
         }>;
       };
       audio_info?: { duration?: number };
+    }): Array<{ start: number; end: number; orig: string }> => {
+      const utterances = payload.result?.utterances;
+      if (Array.isArray(utterances) && utterances.length > 0) {
+        return utterances
+          .map((u) => ({
+            start: Number(((u.start_time ?? 0) / 1000).toFixed(2)),
+            end: Number(((u.end_time ?? 0) / 1000).toFixed(2)),
+            orig: (u.text ?? "").trim(),
+          }))
+          .filter((s) => s.orig.length > 0);
+      }
+      const text = payload.result?.text?.trim() ?? "";
+      const durSec =
+        typeof payload.audio_info?.duration === "number" &&
+        payload.audio_info.duration > 0
+          ? payload.audio_info.duration / 1000
+          : fallbackSpanSec;
+      return formatPlainTextToSegments(text, durSec);
     };
-    const utterances = payload.result?.utterances;
-    if (Array.isArray(utterances) && utterances.length > 0) {
-      return utterances
-        .map((u) => ({
-          start: Number(((u.start_time ?? 0) / 1000).toFixed(2)),
-          end: Number(((u.end_time ?? 0) / 1000).toFixed(2)),
-          orig: (u.text ?? "").trim(),
-        }))
-        .filter((s) => s.orig.length > 0);
+
+    const audioBase64 = audioBytes.toString("base64");
+    const audioFormat = ext === "m4a" ? "mp4" : ext;
+    let lastErrMsg = "";
+
+    for (let i = 0; i < candidateResources.length; i++) {
+      const resourceId = candidateResources[i];
+      const requestId = crypto.randomUUID();
+      const headers = buildDoubaoHeaders(resourceId, requestId);
+      const isTurbo = resourceId.includes("turbo");
+      const targetUrl = isTurbo
+        ? `${apiV3Base}/auc/bigmodel/recognize/flash`
+        : `${apiV3Base}/auc/bigmodel/submit`;
+
+      const res = await safeFetch(targetUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          user: { uid: creds.appKey || "arbok-user" },
+          audio: isTurbo
+            ? { data: audioBase64 }
+            : { data: audioBase64, format: audioFormat },
+          request: {
+            model_name: "bigmodel",
+            enable_itn: true,
+            enable_punc: true,
+            show_utterances: true,
+          },
+        }),
+        signal: options.signal,
+      });
+
+      const apiStatusCode = res.headers.get("x-api-status-code");
+      const apiStatusMsg = res.headers.get("x-api-message");
+      const ok = res.ok && (!apiStatusCode || apiStatusCode === "20000000");
+
+      if (!ok) {
+        const bodySnippet = (await res.text()).slice(0, 260);
+        lastErrMsg = `云端 ASR (${preset.label}) 请求失败 (${res.status}${apiStatusCode ? ` / ${apiStatusCode}` : ""})：${apiStatusMsg || bodySnippet}`;
+        const canRetryResource =
+          i < candidateResources.length - 1 &&
+          (res.status === 403 ||
+            res.status === 400 ||
+            apiStatusCode === "45000030" ||
+            apiStatusCode === "55000000" ||
+            /45000030|55000000|resource not granted|mismatched/i.test(
+              `${apiStatusMsg || ""} ${bodySnippet}`
+            ));
+        if (canRetryResource) {
+          continue;
+        }
+        throw new Error(
+          `${lastErrMsg}（提示：请在「偏好设置 → 语音转写」确认已填写豆包语音控制台 API Key（勿用方舟密钥），并在火山引擎控制台开通对应 Resource ID：volc.bigasr.auc_turbo / volc.seedasr.auc）`
+        );
+      }
+
+      if (isTurbo) {
+        const payload = (await res.json()) as {
+          result?: {
+            text?: string;
+            utterances?: Array<{
+              start_time?: number;
+              end_time?: number;
+              text?: string;
+            }>;
+          };
+          audio_info?: { duration?: number };
+        };
+        return parseDoubaoPayload(payload);
+      }
+
+      // Standard async AUC (volc.seedasr.auc / volc.bigasr.auc): poll /auc/bigmodel/query
+      const queryUrl = `${apiV3Base}/auc/bigmodel/query`;
+      const logId = res.headers.get("x-tt-logid");
+      const queryHeaders: Record<string, string> = { ...headers };
+      if (logId) {
+        queryHeaders["X-Tt-Logid"] = logId;
+      }
+      const pollIntervalMs = process.env.NODE_ENV === "test" ? 5 : 1500;
+      const maxPolls = 90;
+
+      for (let attempt = 0; attempt < maxPolls; attempt++) {
+        if (options.signal?.aborted) {
+          throw new Error("ASR 任务已被用户取消");
+        }
+        if (attempt > 0) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, pollIntervalMs);
+            options.signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                reject(new Error("ASR 任务已被用户取消"));
+              },
+              { once: true }
+            );
+          });
+        }
+        const qRes = await safeFetch(queryUrl, {
+          method: "POST",
+          headers: queryHeaders,
+          body: "{}",
+          signal: options.signal,
+        });
+        const qCode = qRes.headers.get("x-api-status-code");
+        const qMsg = qRes.headers.get("x-api-message");
+        if (qCode === "20000001" || qCode === "20000002") {
+          continue;
+        }
+        if (!qRes.ok || (qCode && qCode !== "20000000")) {
+          const qBody = (await qRes.text()).slice(0, 260);
+          throw new Error(
+            `云端 ASR (${preset.label} / ${resourceId}) 查询失败 (${qRes.status}${qCode ? ` / ${qCode}` : ""})：${qMsg || qBody}`
+          );
+        }
+        const payload = (await qRes.json()) as {
+          result?: {
+            text?: string;
+            utterances?: Array<{
+              start_time?: number;
+              end_time?: number;
+              text?: string;
+            }>;
+          };
+          audio_info?: { duration?: number };
+        };
+        return parseDoubaoPayload(payload);
+      }
+
+      throw new Error(
+        `云端 ASR (${preset.label} / ${resourceId}) 轮询超时，请稍后点击断点重试`
+      );
     }
-    const text = payload.result?.text?.trim() ?? "";
-    const durSec =
-      typeof payload.audio_info?.duration === "number" &&
-      payload.audio_info.duration > 0
-        ? payload.audio_info.duration / 1000
-        : fallbackSpanSec;
-    return formatPlainTextToSegments(text, durSec);
+
+    throw new Error(
+      lastErrMsg ||
+        `云端 ASR (${preset.label}) 请求失败，请检查豆包语音 API Key 与 Resource ID 权限`
+    );
   }
 
   // 3. StepFun StepAudio SSE ASR: POST /v1/audio/asr/sse with JSON base64 payload

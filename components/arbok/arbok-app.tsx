@@ -284,6 +284,7 @@ export function ArbokApp() {
     Record<string, boolean>
   >({});
   const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
+  const settingsAutoPipRef = useRef(false);
   const [settingsTab, setSettingsTab] = useState("general");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
@@ -1634,7 +1635,7 @@ export function ArbokApp() {
         "请先在「偏好设置 → 语音播报 (TTS)」配置云端 API Key，或切换为本地系统增强语音"
       );
       setSettingsTab("tts");
-      setSettingsDialogOpen(true);
+      handleSettingsDialogOpenChange(true);
       return;
     }
 
@@ -1798,6 +1799,7 @@ export function ArbokApp() {
     const next = typeof force === "boolean" ? force : !pipActive;
 
     if (!next) {
+      settingsAutoPipRef.current = false;
       const desktopApi = (
         window as unknown as {
           arbokDesktop?: { setPipMode?: (enabled: boolean) => Promise<boolean> };
@@ -2103,6 +2105,56 @@ export function ArbokApp() {
       setActiveNav(nextNav);
     }
     setViewMode("list");
+  }
+
+  function handleSettingsDialogOpenChange(nextOpen: boolean) {
+    if (nextOpen) {
+      const shouldAutoPipForSettings =
+        isPlaying && currentEpisode.mediaType === "video" && !audioOnly;
+      if (shouldAutoPipForSettings && (!pipActive || pipMode !== "floating")) {
+        const livePos = getLivePlaybackPosition();
+        armPendingSeek(livePos);
+        setEpisodes((prev) =>
+          prev.map((ep) =>
+            ep.id === currentEpId ? { ...ep, positionSec: livePos } : ep
+          )
+        );
+        flushEpisodePosition(currentEpisode.id, livePos);
+        if (pipActive && pipMode === "desktop") {
+          const desktopApi = (
+            window as unknown as {
+              arbokDesktop?: { setPipMode?: (enabled: boolean) => Promise<boolean> };
+            }
+          ).arbokDesktop;
+          if (desktopApi?.setPipMode) {
+            void desktopApi.setPipMode(false).catch(() => {});
+          }
+        }
+        if (docPipWindowRef.current && !docPipWindowRef.current.closed) {
+          docPipWindowRef.current.close();
+          docPipWindowRef.current = null;
+          setDocPipContainer(null);
+        }
+        if (viewMode === "player") {
+          settingsAutoPipRef.current = true;
+        }
+        setPipMode("floating");
+        setPipActive(true);
+      }
+      setSettingsDialogOpen(true);
+      return;
+    }
+
+    setSettingsDialogOpen(false);
+    if (settingsAutoPipRef.current && viewMode === "player") {
+      const livePos = getLivePlaybackPosition();
+      armPendingSeek(livePos);
+      settingsAutoPipRef.current = false;
+      setPipActive(false);
+      setPipMode("none");
+    } else {
+      settingsAutoPipRef.current = false;
+    }
   }
 
   function handleBackToList() {
@@ -3669,7 +3721,7 @@ export function ArbokApp() {
           toaster.error(ev.message ?? "翻译失败");
           if (ev.code === "MISSING_API_KEY") {
             setSettingsTab("llm");
-            setSettingsDialogOpen(true);
+            handleSettingsDialogOpenChange(true);
           }
         }
       };
@@ -3815,7 +3867,7 @@ export function ArbokApp() {
         toaster.error(data.error ?? "AI 导读生成失败");
         if (data.code === "MISSING_API_KEY") {
           setSettingsTab("llm");
-          setSettingsDialogOpen(true);
+          handleSettingsDialogOpenChange(true);
         }
         return;
       }
@@ -3934,7 +3986,7 @@ export function ArbokApp() {
             toaster.error(ev.message ?? "AI 问答失败");
             if (ev.code === "MISSING_API_KEY") {
               setSettingsTab("llm");
-              setSettingsDialogOpen(true);
+              handleSettingsDialogOpenChange(true);
             }
           }
         }
@@ -4552,7 +4604,7 @@ export function ArbokApp() {
             <div className="flex items-center gap-1.5 border-t border-[var(--ui-border)] p-2">
               <SettingsDialog
                 open={settingsDialogOpen}
-                onOpenChange={setSettingsDialogOpen}
+                onOpenChange={handleSettingsDialogOpenChange}
                 activeTab={settingsTab}
                 onActiveTabChange={setSettingsTab}
                 settings={settings}
@@ -4847,11 +4899,11 @@ export function ArbokApp() {
               onClearChat={handleClearChat}
               onOpenBiliSettings={() => {
                 setSettingsTab("bili");
-                setSettingsDialogOpen(true);
+                handleSettingsDialogOpenChange(true);
               }}
               onOpenAsrSettings={() => {
                 setSettingsTab("asr");
-                setSettingsDialogOpen(true);
+                handleSettingsDialogOpenChange(true);
               }}
               onOpenExport={() => setExportDialogOpen(true)}
             />
@@ -5046,7 +5098,7 @@ export function ArbokApp() {
                         onRemoveOffline={(id) => void handleRemoveOffline(id)}
                         onOpenStorageSettings={() => {
                           setSettingsTab("general");
-                          setSettingsDialogOpen(true);
+                          handleSettingsDialogOpenChange(true);
                         }}
                       />
                     ) : activeNav === "notes" ? (
@@ -5260,7 +5312,7 @@ export function ArbokApp() {
             <div
               data-testid="pip-stage"
               aria-label="画中画悬浮播放器"
-              className="fixed right-5 bottom-[84px] z-40 w-[420px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#18181b] p-1.5 shadow-2xl ring-1 ring-white/15"
+              className="fixed right-5 bottom-[84px] z-[70] w-[420px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#18181b] p-1.5 shadow-2xl ring-1 ring-white/15"
               style={{
                 transform: `translate3d(${listPipOffset.x}px, ${listPipOffset.y}px, 0)`,
               }}
@@ -5376,7 +5428,10 @@ export function ArbokApp() {
                       aria-label="回到播放页"
                       title="回到播放页"
                       className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/20"
-                      onClick={() => openEpisode(currentEpisode.id)}
+                      onClick={() => {
+                        handleSettingsDialogOpenChange(false);
+                        openEpisode(currentEpisode.id);
+                      }}
                     >
                       <Maximize2Icon className="size-3" aria-hidden="true" />
                     </Button>

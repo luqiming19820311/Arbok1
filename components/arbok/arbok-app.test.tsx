@@ -477,9 +477,19 @@ test("supports auto-PiP when navigating away from playing video, unread/read/fav
   const user = userEvent.setup();
   render(<ArbokApp />);
 
-  // 1. Auto-PiP when switching away from a playing video to any other view
+  // 1. Auto-PiP when switching away from a playing video to Settings or any other view
   await user.click(screen.getByRole("button", { name: "继续播放" }));
   expect(screen.getByRole("tab", { name: "字幕" })).toBeTruthy();
+
+  // Opening Settings while playing a video automatically enables floating PiP over Settings
+  await user.click(screen.getByRole("button", { name: /偏好设置/ }));
+  expect(screen.getByTestId("pip-stage")).toBeTruthy();
+  await user.click(screen.getByRole("tab", { name: /语音转写/ }));
+  await user.click(screen.getByRole("button", { name: /云端服务/ }));
+  expect(screen.getByRole("button", { name: "volc.seedasr.auc" })).toBeTruthy();
+  // Closing Settings restores player from auto-PiP
+  await user.click(screen.getByRole("button", { name: "关闭偏好设置" }));
+  expect(screen.queryByTestId("pip-stage")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: "订阅：影视飓风" }));
   expect(screen.getByTestId("pip-stage")).toBeTruthy();

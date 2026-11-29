@@ -738,7 +738,7 @@ export function SettingsDialog({
   const copy = getUiCopy(settings.uiLanguage);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange} closeOnOutsidePress={false}>
       <DialogTrigger
         shortcut="mod+,"
         className="arbok-nav-button flex-1 justify-between"
@@ -751,7 +751,7 @@ export function SettingsDialog({
       </DialogTrigger>
       <DialogBackdrop />
       <DialogContent className="arbok-dialog-fullscreen">
-        <div className="flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] bg-[var(--arbok-surface)] px-7 py-4">
+        <div className="arbok-drag-region flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] bg-[var(--arbok-surface)] px-7 pt-10 pb-3.5">
           <div>
             <DialogTitle className="text-base font-semibold text-[var(--ui-foreground)]">
               {copy.settingsTitle}
@@ -760,7 +760,10 @@ export function SettingsDialog({
               {copy.settingsSubtitle}
             </DialogDescription>
           </div>
-          <DialogClose aria-label="关闭偏好设置" className="gap-1.5 px-3">
+          <DialogClose
+            aria-label="关闭偏好设置"
+            className="arbok-no-drag gap-1.5 px-3"
+          >
             <XIcon className="size-4" aria-hidden="true" />
             <span className="text-xs">{copy.settingsClose}</span>
           </DialogClose>
@@ -2583,7 +2586,11 @@ export function SettingsDialog({
                     </Field>
 
                     <Field name="cloudAsrModel">
-                      <FieldLabel>模型</FieldLabel>
+                      <FieldLabel>
+                        {settings.cloudAsrProvider === "doubao"
+                          ? "模型 / Resource ID"
+                          : "模型"}
+                      </FieldLabel>
                       <Input
                         className="tabular-nums"
                         value={settings.cloudAsrModel}
@@ -2618,6 +2625,11 @@ export function SettingsDialog({
                           })}
                         </div>
                       )}
+                      {settings.cloudAsrProvider === "doubao" && (
+                        <FieldDescription>
+                          极速版用 volc.bigasr.auc_turbo，2.0 标准版用 volc.seedasr.auc，1.0 标准版用 volc.bigasr.auc；权限不匹配时会自动回退尝试。
+                        </FieldDescription>
+                      )}
                     </Field>
 
                     <Field name="cloudAsrApiKey">
@@ -2647,7 +2659,9 @@ export function SettingsDialog({
                                   ? "本机服务无需 Key（可留空）"
                                   : activeAsrKeyInfo?.configured
                                     ? `已保存 ${activeAsrKeyInfo.masked}（输入新值覆盖）`
-                                    : "粘贴 API Key"
+                                    : settings.cloudAsrProvider === "doubao"
+                                      ? "填豆包语音控制台 API Key（勿用方舟密钥）或 AppID:AccessToken"
+                                      : "粘贴 API Key"
                               }
                             />
                             <PasswordInputToggle aria-label="显示或隐藏云端 ASR API Key">

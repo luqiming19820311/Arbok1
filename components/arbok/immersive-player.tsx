@@ -1016,7 +1016,7 @@ export function ImmersivePlayer({
                           : pipMode === "document" && pipActive
                             ? "flex h-screen w-screen items-center justify-center bg-[#18181b] p-2"
                             : pipMode === "floating" && pipActive
-                              ? "fixed right-5 bottom-5 z-50 w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#18181b] p-1.5 shadow-2xl ring-1 ring-white/15"
+                              ? "fixed right-5 bottom-5 z-[70] w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#18181b] p-1.5 shadow-2xl ring-1 ring-white/15"
                               : "flex w-full flex-col items-center"
                       }
                       style={
@@ -1091,8 +1091,10 @@ export function ImmersivePlayer({
                         {isPip ? (
                           <div
                             onPointerDown={handleStartFloatingPipDrag}
-                            className={`arbok-pip-drag-region pointer-events-auto relative z-30 flex items-center justify-between gap-2 rounded-lg bg-black/65 px-2.5 py-1.5 opacity-0 backdrop-blur-md transition-opacity group-hover/pip:opacity-100 focus-within:opacity-100 ${
-                              pipMode === "floating" ? "cursor-move" : ""
+                            className={`arbok-pip-drag-region pointer-events-auto relative z-30 flex items-center justify-between gap-2 rounded-lg bg-black/65 px-2.5 py-1.5 backdrop-blur-md transition-opacity ${
+                              pipMode === "floating"
+                                ? "cursor-move opacity-95"
+                                : "opacity-0 group-hover/pip:opacity-100 focus-within:opacity-100"
                             }`}
                           >
                             <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-white/95">
@@ -1383,7 +1385,11 @@ export function ImmersivePlayer({
                           </Button>
                         </div>
                       )}
-                      {videoStageNode}
+                      {pipActive &&
+                      pipMode === "floating" &&
+                      typeof document !== "undefined"
+                        ? createPortal(videoStageNode, document.body)
+                        : videoStageNode}
                     </>
                   );
                 })()

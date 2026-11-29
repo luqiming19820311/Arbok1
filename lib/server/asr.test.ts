@@ -340,6 +340,13 @@ test("cloud ASR endpoint resolution, protocol handling (DeepSeek/Doubao/OpenAI/Z
   expect(resolveCloudAsrTranscriptionUrl("https://openspeech.bytedance.com/api/v3", "doubao")).toBe(
     "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
   );
+  expect(
+    resolveCloudAsrTranscriptionUrl(
+      "https://openspeech.bytedance.com/api/v3",
+      "doubao",
+      "volc.seedasr.auc"
+    )
+  ).toBe("https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit");
   expect(resolveCloudAsrTranscriptionUrl("https://api.siliconflow.cn/v1", "siliconflow")).toBe(
     "https://api.siliconflow.cn/v1/audio/transcriptions"
   );
@@ -422,6 +429,82 @@ test("cloud ASR endpoint resolution, protocol handling (DeepSeek/Doubao/OpenAI/Z
   expect(dbHeaders!.get("Authorization")).toBeNull();
   expect(dbHeaders!.get("X-Api-Resource-Id")).toBe("volc.bigasr.auc_turbo");
   expect(dbSegs).toEqual([{ start: 0.5, end: 3.2, orig: "豆包极速版转写成功" }]);
+
+  // 2b. Doubao ASR auto-fallback: 45000030 on volc.bigasr.auc_turbo falls back to volc.seedasr.auc submit+query
+  const seenDoubaoSteps: Array<{ url: string; resourceId: string }> = [];
+  let queryCalls = 0;
+  const dbFallbackSegs = await transcribeChunkWithCloudApi(wavChunk, {
+    provider: "doubao",
+    baseUrl: "https://openspeech.bytedance.com/api/v3",
+    model: "bigmodel",
+    apiKey: "ce74-volc-seedasr-key",
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+      const u = String(input);
+      const h = new Headers(init?.headers);
+      const rid = h.get("X-Api-Resource-Id") ?? "";
+      seenDoubaoSteps.push({ url: u, resourceId: rid });
+      if (u.endsWith("/recognize/flash")) {
+        return new Response(
+          JSON.stringify({
+            message: "[resource_id=volc.bigasr.auc_turbo] requested resource not granted",
+          }),
+          {
+            status: 403,
+            headers: {
+              "Content-Type": "application/json",
+              "x-api-status-code": "45000030",
+              "x-api-message":
+                "[resource_id=volc.bigasr.auc_turbo] requested resource not granted",
+            },
+          }
+        );
+      }
+      if (u.endsWith("/submit")) {
+        return new Response("{}", {
+          status: 200,
+          headers: {
+            "x-api-status-code": "20000000",
+            "x-tt-logid": "log-seedasr-001",
+          },
+        });
+      }
+      if (u.endsWith("/query")) {
+        queryCalls += 1;
+        if (queryCalls === 1) {
+          return new Response("{}", {
+            status: 200,
+            headers: { "x-api-status-code": "20000001" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            result: {
+              utterances: [
+                { start_time: 1000, end_time: 4500, text: "豆包 2.0 异步回退识别成功" },
+              ],
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "x-api-status-code": "20000000",
+            },
+          }
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch,
+  });
+  expect(seenDoubaoSteps.map((s) => s.resourceId)).toEqual([
+    "volc.bigasr.auc_turbo",
+    "volc.seedasr.auc",
+    "volc.seedasr.auc",
+    "volc.seedasr.auc",
+  ]);
+  expect(dbFallbackSegs).toEqual([
+    { start: 1, end: 4.5, orig: "豆包 2.0 异步回退识别成功" },
+  ]);
 
   // 3. OpenAI gpt-4o-mini-transcribe uses response_format=json instead of verbose_json
   let seenOpenAiFormat = "";
