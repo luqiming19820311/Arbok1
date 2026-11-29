@@ -15,11 +15,16 @@ import {
   runLocalQwen3AsrJob,
   runLocalWhisperJob,
   splitQwen3TextToTimedSegments,
+  startAsrJob,
   transcribeChunkWithCloudApi,
   transcribeChunksWithCheckpoint,
+  validateAsrReadiness,
 } from "./asr";
 import { refreshSubscriptions } from "./adapters";
-import { migrateLegacyCloudAsrSettings } from "@/lib/arbok/providers";
+import {
+  DEFAULT_APP_SETTINGS,
+  migrateLegacyCloudAsrSettings,
+} from "@/lib/arbok/providers";
 import { parseRssFeed } from "./adapters/podcast";
 import {
   closeDbForTests,
@@ -29,7 +34,7 @@ import {
   upsertEpisodeByExternalId,
   upsertSubscription,
 } from "./db";
-import { listLocalAsrModels } from "./env";
+import { listLocalAsrModels, resolveBinary } from "./env";
 import { resetMemoryKeychain } from "./keychain";
 
 let tmpDir = "";
@@ -669,4 +674,90 @@ test("channel refresh paginates Bilibili medialist and updates existing subscrib
   expect(updated?.subId).toBe("sub-bili-946974");
   expect(updated?.description).toBe("补充了详细简介");
   expect(listEpisodes().some((e) => e.externalId === "BV1PAGE2003")).toBe(true);
+});
+
+test("resolveBinary prioritizes bundled binaries over system paths and honors clean-machine isolation", () => {
+  const fakeBundledDir = path.join(tmpDir, "bundled-bin");
+  fs.mkdirSync(fakeBundledDir, { recursive: true });
+  const fakeWhisper = path.join(fakeBundledDir, "whisper-cli");
+  const fakeFfmpeg = path.join(fakeBundledDir, "ffmpeg");
+  fs.writeFileSync(fakeWhisper, "#!/bin/sh\necho ok\n");
+  fs.writeFileSync(fakeFfmpeg, "#!/bin/sh\necho ok\n");
+  fs.chmodSync(fakeWhisper, 0o755);
+  fs.chmodSync(fakeFfmpeg, 0o755);
+
+  const prevBundled = process.env.ARBOK_BUNDLED_BIN_DIR;
+  const prevIgnore = process.env.ARBOK_IGNORE_SYSTEM_BINS;
+  try {
+    process.env.ARBOK_BUNDLED_BIN_DIR = fakeBundledDir;
+    process.env.ARBOK_IGNORE_SYSTEM_BINS = "1";
+
+    expect(
+      resolveBinary(["/opt/homebrew/bin/whisper-cli", "whisper-cli"])
+    ).toBe(fakeWhisper);
+    expect(resolveBinary(["/opt/homebrew/bin/ffmpeg", "ffmpeg"])).toBe(
+      fakeFfmpeg
+    );
+    expect(resolveBinary(["/opt/homebrew/bin/yt-dlp", "yt-dlp"])).toBeNull();
+  } finally {
+    if (prevBundled === undefined) delete process.env.ARBOK_BUNDLED_BIN_DIR;
+    else process.env.ARBOK_BUNDLED_BIN_DIR = prevBundled;
+    if (prevIgnore === undefined) delete process.env.ARBOK_IGNORE_SYSTEM_BINS;
+    else process.env.ARBOK_IGNORE_SYSTEM_BINS = prevIgnore;
+  }
+});
+
+test("validateAsrReadiness and startAsrJob fail fast with accurate messages before launching background job", () => {
+  const fakeBundledDir = path.join(tmpDir, "bundled-asr-bin");
+  fs.mkdirSync(fakeBundledDir, { recursive: true });
+  const fakeLlama = path.join(fakeBundledDir, "llama-mtmd-cli");
+  const fakeWhisper = path.join(fakeBundledDir, "whisper-cli");
+  fs.writeFileSync(fakeLlama, "#!/bin/sh\necho ok\n");
+  fs.writeFileSync(fakeWhisper, "#!/bin/sh\necho ok\n");
+  fs.chmodSync(fakeLlama, 0o755);
+  fs.chmodSync(fakeWhisper, 0o755);
+
+  const prevBundled = process.env.ARBOK_BUNDLED_BIN_DIR;
+  const prevIgnore = process.env.ARBOK_IGNORE_SYSTEM_BINS;
+  try {
+    process.env.ARBOK_BUNDLED_BIN_DIR = fakeBundledDir;
+    process.env.ARBOK_IGNORE_SYSTEM_BINS = "1";
+
+    // Default local model is Qwen3-ASR 0.6B: with bundled llama-mtmd-cli present
+    // but model not downloaded yet, error should clearly guide model download (not whisper-cli missing).
+    expect(() =>
+      validateAsrReadiness("local", {
+        ...DEFAULT_APP_SETTINGS,
+        asrEngine: "local",
+        localAsrModelId: "qwen3-asr-0.6b",
+      })
+    ).toThrow(/尚未下载本地语音模型/);
+
+    // Cloud ASR without API key should fail fast synchronously in startAsrJob
+    expect(() =>
+      startAsrJob("ep-bili-2", {
+        engine: "cloud",
+      })
+    ).toThrow(/API Key/);
+    expect(getAsrJob("ep-bili-2")).toBeNull();
+
+    // Once Qwen3 model file exists, local readiness passes cleanly
+    fs.mkdirSync(process.env.ARBOK_MODELS_DIR!, { recursive: true });
+    fs.writeFileSync(
+      path.join(process.env.ARBOK_MODELS_DIR!, "Qwen3-ASR-0.6B-Q8_0.gguf"),
+      Buffer.from("gguf-stub")
+    );
+    expect(() =>
+      validateAsrReadiness("local", {
+        ...DEFAULT_APP_SETTINGS,
+        asrEngine: "local",
+        localAsrModelId: "qwen3-asr-0.6b",
+      })
+    ).not.toThrow();
+  } finally {
+    if (prevBundled === undefined) delete process.env.ARBOK_BUNDLED_BIN_DIR;
+    else process.env.ARBOK_BUNDLED_BIN_DIR = prevBundled;
+    if (prevIgnore === undefined) delete process.env.ARBOK_IGNORE_SYSTEM_BINS;
+    else process.env.ARBOK_IGNORE_SYSTEM_BINS = prevIgnore;
+  }
 });

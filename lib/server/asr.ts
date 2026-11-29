@@ -1251,6 +1251,15 @@ async function ensureEpisodeAudioFile(
   const outTemplate = path.join(cacheDir, "source.%(ext)s");
   const args = ["-x", "--audio-format", "mp3", "--no-playlist", "-o", outTemplate];
 
+  const ffmpegForYtDlp = resolveBinary([
+    "/opt/homebrew/bin/ffmpeg",
+    "/usr/local/bin/ffmpeg",
+    "ffmpeg",
+  ]);
+  if (ffmpegForYtDlp) {
+    args.push("--ffmpeg-location", path.dirname(ffmpegForYtDlp));
+  }
+
   if (options?.platform === "bilibili" || /bilibili\.com|b23\.tv/i.test(pageUrl)) {
     args.push("--add-header", "Referer:https://www.bilibili.com/");
     const biliCookie = getSecret("auth:bilibili");
@@ -1280,6 +1289,114 @@ async function ensureEpisodeAudioFile(
   return fullPath;
 }
 
+function buildPcm16MonoWavHeader(dataBytes: number, sampleRate = 16000): Buffer {
+  const header = Buffer.alloc(44);
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + dataBytes, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(dataBytes, 40);
+  return header;
+}
+
+function extractWavDataChunk(wavBuf: Buffer): Buffer | null {
+  if (
+    wavBuf.length < 44 ||
+    wavBuf.toString("ascii", 0, 4) !== "RIFF" ||
+    wavBuf.toString("ascii", 8, 12) !== "WAVE"
+  ) {
+    return null;
+  }
+  let offset = 12;
+  while (offset + 8 <= wavBuf.length) {
+    const chunkId = wavBuf.toString("ascii", offset, offset + 4);
+    const chunkSize = wavBuf.readUInt32LE(offset + 4);
+    const dataStart = offset + 8;
+    const dataEnd = Math.min(wavBuf.length, dataStart + chunkSize);
+    if (chunkId === "data") {
+      return wavBuf.subarray(dataStart, dataEnd);
+    }
+    offset = dataStart + chunkSize + (chunkSize % 2);
+  }
+  return null;
+}
+
+export function canUseMacAfconvert(): boolean {
+  return process.platform === "darwin" && fs.existsSync("/usr/bin/afconvert");
+}
+
+/**
+ * macOS native zero-dependency fallback when ffmpeg is unavailable:
+ * uses /usr/bin/afconvert to transcode to 16kHz 16-bit mono PCM WAV and
+ * slices the PCM payload in pure Node.js.
+ */
+async function splitAudioWithAfconvertToWav(
+  episodeId: string,
+  audioPath: string,
+  chunkDir: string,
+  chunkDurationSec: number,
+  signal: AbortSignal
+): Promise<string[]> {
+  fs.mkdirSync(/*turbopackIgnore: true*/ chunkDir, { recursive: true });
+  const existingChunks = fs
+    .readdirSync(/*turbopackIgnore: true*/ chunkDir)
+    .filter((f) => f.startsWith("chunk_") && f.endsWith(".wav"))
+    .sort()
+    .map((f) => path.join(/*turbopackIgnore: true*/ chunkDir, f));
+  if (existingChunks.length > 0) {
+    return existingChunks;
+  }
+
+  const fullWavPath = path.join(chunkDir, "_afconvert_full.wav");
+  try {
+    await runIsolatedSubprocess(
+      "/usr/bin/afconvert",
+      ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", audioPath, fullWavPath],
+      { episodeId, signal }
+    );
+    const wavBuf = fs.readFileSync(fullWavPath);
+    const pcm = extractWavDataChunk(wavBuf);
+    if (!pcm || pcm.length === 0) {
+      throw new Error("macOS afconvert 转码输出 WAV 无有效音频数据");
+    }
+
+    const bytesPerSec = 16000 * 2;
+    const maxChunkBytes = Math.max(bytesPerSec, Math.floor(chunkDurationSec) * bytesPerSec);
+    const outFiles: string[] = [];
+    for (let idx = 0, pos = 0; pos < pcm.length; idx += 1, pos += maxChunkBytes) {
+      const slice = pcm.subarray(pos, Math.min(pcm.length, pos + maxChunkBytes));
+      if (slice.length === 0) break;
+      const chunkPath = path.join(
+        chunkDir,
+        `chunk_${String(idx).padStart(3, "0")}.wav`
+      );
+      fs.writeFileSync(
+        chunkPath,
+        Buffer.concat([buildPcm16MonoWavHeader(slice.length, 16000), slice])
+      );
+      outFiles.push(chunkPath);
+    }
+    return outFiles;
+  } finally {
+    if (fs.existsSync(fullWavPath)) {
+      fs.rmSync(fullWavPath, { force: true });
+    }
+  }
+}
+
 async function splitAudioForCloud(
   episodeId: string,
   audioPath: string,
@@ -1301,6 +1418,20 @@ async function splitAudioForCloud(
     "ffmpeg",
   ]);
   if (!ffmpeg) {
+    if (canUseMacAfconvert()) {
+      const fallbackChunkDir = path.join(
+        getAudioCacheDir(),
+        episodeId,
+        `chunks_wav_${plan.chunkDurationSec}`
+      );
+      return splitAudioWithAfconvertToWav(
+        episodeId,
+        audioPath,
+        fallbackChunkDir,
+        plan.chunkDurationSec,
+        signal
+      );
+    }
     if (plan.format === "wav" && ext !== "wav") {
       throw new Error(
         "DeepSeek ASR 仅支持 16-bit PCM WAV / Opus 格式，请先安装 ffmpeg（brew install ffmpeg）以自动转码切分音频。"
@@ -1542,6 +1673,16 @@ async function splitAudioForLocalWhisper(
     "ffmpeg",
   ]);
   if (!ffmpeg) {
+    if (canUseMacAfconvert()) {
+      const fallbackDir = path.join(getAudioCacheDir(), episodeId, subdir);
+      return splitAudioWithAfconvertToWav(
+        episodeId,
+        audioPath,
+        fallbackDir,
+        chunkDurationSec,
+        signal
+      );
+    }
     return [audioPath];
   }
 
@@ -1939,7 +2080,29 @@ export async function runLocalWhisperJob(
     ]);
 
   if (!whisperBin) {
-    throw new Error("未检测到 whisper-cli，请执行 brew install whisper-cpp 安装本地引擎");
+    const settings = getAppSettings();
+    const models = listLocalAsrModels();
+    const preferred = models.find((m) => m.id === settings.localAsrModelId);
+    if (preferred?.engine === "qwen3-asr") {
+      const mtmdBin = resolveBinary([
+        "/opt/homebrew/bin/llama-mtmd-cli",
+        "/usr/local/bin/llama-mtmd-cli",
+        "llama-mtmd-cli",
+      ]);
+      if (mtmdBin && !preferred.installed) {
+        throw new Error(
+          `尚未下载本地模型（${preferred.name}），请在「偏好设置 → 语音转写 (ASR)」中下载模型或切换为云端 ASR。`
+        );
+      }
+      if (!mtmdBin) {
+        throw new Error(
+          "未检测到本地离线 ASR 引擎（llama-mtmd-cli / whisper-cli），请重新安装 Arbok 或执行 brew install llama.cpp whisper-cpp，也可切换为云端 ASR。"
+        );
+      }
+    }
+    throw new Error(
+      "未检测到 whisper-cli，请重新安装 Arbok 或执行 brew install whisper-cpp 安装本地引擎，也可切换为云端 ASR。"
+    );
   }
 
   let resolvedModel: {
@@ -2236,6 +2399,102 @@ export async function runLocalWhisperJob(
   }
 }
 
+function resolveCloudApiKeyForProvider(provider: CloudAsrProviderId): string {
+  const fallbackLlmKeyMap: Partial<Record<CloudAsrProviderId, string>> = {
+    doubao: "tts:doubao-tts",
+    "deepseek-asr": "llm:deepseek",
+    siliconflow: "llm:siliconflow",
+    openai: "llm:openai",
+    "zhipu-asr": "llm:zhipu",
+  };
+  const fallbackKeyName = fallbackLlmKeyMap[provider];
+  return (
+    getSecret(`asr:${provider}`) ||
+    (fallbackKeyName ? getSecret(fallbackKeyName) : null) ||
+    ""
+  );
+}
+
+export function validateAsrReadiness(
+  engine: AsrEngine,
+  settings = getAppSettings()
+): void {
+  if (engine === "cloud") {
+    const cloudPreset = getCloudAsrPreset(settings.cloudAsrProvider);
+    const cloudKey = resolveCloudApiKeyForProvider(settings.cloudAsrProvider);
+    if (cloudPreset.requiresKey !== false && !cloudKey) {
+      throw new Error(
+        `尚未配置云端 ASR (${cloudPreset.pillLabel}) 的 API Key，请在「偏好设置 → 语音转写」中配置，或切换为本地离线引擎。`
+      );
+    }
+    const chunkPlan = getCloudAsrChunkPlan(settings.cloudAsrProvider);
+    if (chunkPlan.format === "wav") {
+      const ffmpeg = resolveBinary([
+        "/opt/homebrew/bin/ffmpeg",
+        "/usr/local/bin/ffmpeg",
+        "ffmpeg",
+      ]);
+      if (!ffmpeg && !canUseMacAfconvert()) {
+        throw new Error(
+          `${cloudPreset.pillLabel} 需要转码为 16-bit PCM WAV，当前未检测到 ffmpeg，请安装 ffmpeg（brew install ffmpeg）或重新安装 Arbok。`
+        );
+      }
+    }
+    return;
+  }
+
+  // Local offline ASR pre-flight check
+  const models = listLocalAsrModels();
+  const preferred = models.find((m) => m.id === settings.localAsrModelId);
+  const mtmdBin = resolveBinary([
+    "/opt/homebrew/bin/llama-mtmd-cli",
+    "/usr/local/bin/llama-mtmd-cli",
+    "llama-mtmd-cli",
+  ]);
+  const whisperBin = resolveBinary([
+    "/opt/homebrew/bin/whisper-cli",
+    "/usr/local/bin/whisper-cli",
+    "whisper-cli",
+    "whisper-cpp",
+  ]);
+  const hasInstalledWhisper = models.some(
+    (m) => m.engine === "whisper.cpp" && m.installed && Boolean(m.localPath)
+  );
+
+  if (preferred?.engine === "qwen3-asr") {
+    if (preferred.installed && preferred.localPath && mtmdBin) {
+      return;
+    }
+    if (hasInstalledWhisper && whisperBin) {
+      return;
+    }
+    if (!mtmdBin && !whisperBin) {
+      throw new Error(
+        "未检测到本地离线 ASR 引擎（llama-mtmd-cli / whisper-cli），请重新安装 Arbok 或执行 brew install llama.cpp whisper-cpp，也可切换为云端 ASR。"
+      );
+    }
+    if (!preferred.installed) {
+      throw new Error(
+        `尚未下载本地语音模型（${preferred.name}），请点击「配置 ASR 引擎」下载模型，或切换为云端 ASR。`
+      );
+    }
+    throw new Error(
+      "本机尚未安装 llama-mtmd-cli（运行 Qwen3-ASR 0.6B 需要重新安装 Arbok 或执行 brew install llama.cpp）；也可在「偏好设置 → 语音转写」中下载 Whisper 模型或切换云端服务。"
+    );
+  }
+
+  if (!whisperBin) {
+    throw new Error(
+      "未检测到 whisper-cli，请重新安装 Arbok 或执行 brew install whisper-cpp 安装本地引擎，也可切换为云端 ASR。"
+    );
+  }
+  if (!hasInstalledWhisper) {
+    throw new Error(
+      "尚未下载本地 Whisper 模型，请点击「配置 ASR 引擎」下载模型，或切换为云端 ASR。"
+    );
+  }
+}
+
 export function startAsrJob(
   episodeId: string,
   options?: {
@@ -2250,10 +2509,14 @@ export function startAsrJob(
     throw new Error(`未找到单集 ${episodeId}`);
   }
 
-  cancelAsrJob(episodeId);
-
   const settings = getAppSettings();
   const engine = options?.engine ?? settings.asrEngine;
+
+  // Fail fast with clear message BEFORE creating a background job or downloading audio
+  validateAsrReadiness(engine, settings);
+
+  cancelAsrJob(episodeId);
+
   const force = Boolean(options?.force);
   const providerLabel =
     engine === "cloud" ? settings.cloudAsrProvider : settings.localAsrModelId;
@@ -2282,18 +2545,7 @@ export function startAsrJob(
   void (async () => {
     try {
       const cloudPreset = getCloudAsrPreset(settings.cloudAsrProvider);
-      const fallbackLlmKeyMap: Partial<Record<CloudAsrProviderId, string>> = {
-        doubao: "tts:doubao-tts",
-        "deepseek-asr": "llm:deepseek",
-        siliconflow: "llm:siliconflow",
-        openai: "llm:openai",
-        "zhipu-asr": "llm:zhipu",
-      };
-      const fallbackKeyName = fallbackLlmKeyMap[settings.cloudAsrProvider];
-      const cloudKey =
-        getSecret(`asr:${settings.cloudAsrProvider}`) ||
-        (fallbackKeyName ? getSecret(fallbackKeyName) : null) ||
-        "";
+      const cloudKey = resolveCloudApiKeyForProvider(settings.cloudAsrProvider);
       const hasRealAudioSource =
         Boolean(options?.localAudioPath && fs.existsSync(options.localAudioPath)) ||
         Boolean(ep.localFilePath && fs.existsSync(ep.localFilePath)) ||

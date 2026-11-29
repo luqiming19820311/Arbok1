@@ -48,6 +48,34 @@ exports.default = async function afterPack(context) {
     throw new Error(`afterPack verification failed: missing ${nextPkg}`);
   }
 
+  // Bundle self-contained CLI binaries (ffmpeg, yt-dlp, whisper-cli, llama-mtmd-cli + dylibs)
+  if (context.electronPlatformName === "darwin") {
+    const bundledBinSrc = path.join(rootDir, "build", "bundled-bin");
+    const requiredBins = ["ffmpeg", "yt-dlp", "whisper-cli", "llama-mtmd-cli"];
+    for (const binName of requiredBins) {
+      if (!fs.existsSync(path.join(bundledBinSrc, binName))) {
+        throw new Error(
+          `Missing bundled binary ${path.join(bundledBinSrc, binName)}. Run \`npm run dist:bins\` before electron-builder.`
+        );
+      }
+    }
+
+    const bundledBinDest = path.join(resourcesDir, "bin");
+    fs.rmSync(bundledBinDest, { recursive: true, force: true });
+    fs.cpSync(bundledBinSrc, bundledBinDest, {
+      recursive: true,
+      dereference: false,
+    });
+
+    for (const binName of requiredBins) {
+      fs.chmodSync(path.join(bundledBinDest, binName), 0o755);
+    }
+
+    console.log(
+      `[afterPack] Bundled macOS CLI engines (${requiredBins.join(", ")}) into ${bundledBinDest}`
+    );
+  }
+
   console.log(
     `[afterPack] Bundled Next.js standalone server + node_modules into ${standaloneDest}`
   );

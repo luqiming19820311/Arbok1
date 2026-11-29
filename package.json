@@ -1,6 +1,6 @@
 {
   "name": "arbok",
-  "version": "0.3.0-beta.4",
+  "version": "0.3.0-beta.5",
   "private": true,
   "description": "Arbok — 支持 YouTube、哔哩哔哩、播客，配中文字幕、翻译和播报、AI 导读、AI 问答与笔记功能",
   "main": "electron/main.cjs",
@@ -14,7 +14,8 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "dist:prepare": "npm run build && node scripts/prepare-standalone.mjs",
+    "dist:bins": "node scripts/prepare-bundled-bins.mjs",
+    "dist:prepare": "npm run build && node scripts/prepare-standalone.mjs && node scripts/prepare-bundled-bins.mjs",
     "dist:mac": "npm run dist:prepare && electron-builder --mac dmg zip",
     "release:bump": "node scripts/release-bump.mjs"
   },
@@ -86,6 +87,7 @@
     "electron-builder": "^26.18.0",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "ffmpeg-static": "^5.3.0",
     "jsdom": "^29.1.1",
     "tailwindcss": "4.3.3",
     "typescript": "^5",

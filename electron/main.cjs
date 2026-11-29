@@ -27,9 +27,21 @@ let isPipActive = false;
 let prePipWindowState = null;
 let lastPipBounds = null;
 
-function buildEnrichedPath() {
+function getBundledBinDir() {
+  const candidates = app.isPackaged
+    ? [path.join(process.resourcesPath, "bin")]
+    : [path.join(__dirname, "..", "build", "bundled-bin")];
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  return null;
+}
+
+function buildEnrichedPath(bundledBinDir) {
   const home = os.homedir();
   const extras = [
+    ...(bundledBinDir ? [bundledBinDir] : []),
+    path.join(app.getPath("userData"), "bin"),
     "/opt/homebrew/bin",
     "/opt/homebrew/sbin",
     "/usr/local/bin",
@@ -126,6 +138,7 @@ async function startEmbeddedServer() {
   serverPort = await getFreePort();
   const userDataDir = app.getPath("userData");
   fs.mkdirSync(userDataDir, { recursive: true });
+  const bundledBinDir = getBundledBinDir();
 
   const baseEnv = {
     ...process.env,
@@ -133,7 +146,8 @@ async function startEmbeddedServer() {
     HOSTNAME: "127.0.0.1",
     PORT: String(serverPort),
     ARBOK_DATA_DIR: userDataDir,
-    PATH: buildEnrichedPath(),
+    ...(bundledBinDir ? { ARBOK_BUNDLED_BIN_DIR: bundledBinDir } : {}),
+    PATH: buildEnrichedPath(bundledBinDir),
   };
 
   let stderrLog = "";

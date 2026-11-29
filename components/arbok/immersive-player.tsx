@@ -149,6 +149,7 @@ interface ImmersivePlayerProps {
   translationPair: TranslationPairId;
   autoScroll: boolean;
   asrEngine: AsrEngine;
+  localAsrModelId?: string;
   asrJob: AsrJobState | null;
   translationProgress: { completed: number; total: number } | null;
   guideTemplate: GuideTemplateId;
@@ -317,6 +318,7 @@ export function ImmersivePlayer({
   translationPair,
   autoScroll,
   asrEngine,
+  localAsrModelId,
   asrJob,
   translationProgress,
   guideTemplate,
@@ -1989,7 +1991,9 @@ export function ImmersivePlayer({
                   <strong className="text-[var(--ui-foreground)]">
                     {asrEngine === "cloud"
                       ? "云端 ASR API（支持分片断点重试）"
-                      : "本地离线 ASR（whisper.cpp 独立子进程）"}
+                      : localAsrModelId?.startsWith("qwen3-asr")
+                        ? "本地离线 ASR（Qwen3-ASR 独立子进程）"
+                        : "本地离线 ASR（whisper.cpp 独立子进程）"}
                   </strong>
                 </p>
 

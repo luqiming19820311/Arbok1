@@ -36,42 +36,83 @@ export function probeLocalMediaMetadata(filePath: string): {
     "/usr/local/bin/ffprobe",
     "ffprobe",
   ]);
-  if (!ffprobe) {
-    return { durationSec: 0, mediaType: fallbackMediaType };
+  if (ffprobe) {
+    try {
+      const out = execFileSync(
+        ffprobe,
+        [
+          "-v",
+          "quiet",
+          "-print_format",
+          "json",
+          "-show_format",
+          "-show_streams",
+          filePath,
+        ],
+        { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] }
+      );
+      const parsed = JSON.parse(out) as {
+        format?: { duration?: string };
+        streams?: Array<{ codec_type?: string }>;
+      };
+      const durationNum = Number(parsed.format?.duration ?? 0);
+      const hasVideo = Boolean(
+        parsed.streams?.some((s) => s.codec_type === "video")
+      );
+      return {
+        durationSec:
+          Number.isFinite(durationNum) && durationNum > 0
+            ? Math.round(durationNum)
+            : 0,
+        mediaType: hasVideo ? "video" : "audio",
+      };
+    } catch {
+      // Fall through to bundled ffmpeg probe.
+    }
   }
 
-  try {
-    const out = execFileSync(
-      ffprobe,
-      [
-        "-v",
-        "quiet",
-        "-print_format",
-        "json",
-        "-show_format",
-        "-show_streams",
-        filePath,
-      ],
-      { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] }
-    );
-    const parsed = JSON.parse(out) as {
-      format?: { duration?: string };
-      streams?: Array<{ codec_type?: string }>;
-    };
-    const durationNum = Number(parsed.format?.duration ?? 0);
-    const hasVideo = Boolean(
-      parsed.streams?.some((s) => s.codec_type === "video")
-    );
-    return {
-      durationSec:
-        Number.isFinite(durationNum) && durationNum > 0
-          ? Math.round(durationNum)
-          : 0,
-      mediaType: hasVideo ? "video" : "audio",
-    };
-  } catch {
-    return { durationSec: 0, mediaType: fallbackMediaType };
+  const ffmpeg = resolveBinary([
+    "/opt/homebrew/bin/ffmpeg",
+    "/usr/local/bin/ffmpeg",
+    "ffmpeg",
+  ]);
+  if (ffmpeg) {
+    try {
+      // `ffmpeg -i <file>` always exits non-zero without output file, writing metadata to stderr.
+      let probeText = "";
+      try {
+        execFileSync(ffmpeg, ["-hide_banner", "-i", filePath], {
+          encoding: "utf8",
+          timeout: 5000,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+      } catch (err) {
+        const execErr = err as { stderr?: string | Buffer; stdout?: string | Buffer };
+        probeText = `${execErr.stderr ?? ""}\n${execErr.stdout ?? ""}`;
+      }
+      const durMatch = probeText.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+      const durationSec = durMatch
+        ? Math.round(
+            Number(durMatch[1]) * 3600 +
+              Number(durMatch[2]) * 60 +
+              Number(durMatch[3])
+          )
+        : 0;
+      const hasVideo =
+        /Stream\s+#\d+:\d+.*:\s*Video:/i.test(probeText) &&
+        !/attached pic/i.test(
+          probeText.match(/Stream\s+#\d+:\d+.*:\s*Video:[^\n]*/i)?.[0] ?? ""
+        );
+      return {
+        durationSec: Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0,
+        mediaType: hasVideo ? "video" : fallbackMediaType,
+      };
+    } catch {
+      // Fall through to extension fallback.
+    }
   }
+
+  return { durationSec: 0, mediaType: fallbackMediaType };
 }
 
 export function importLocalMediaBuffer(options: {

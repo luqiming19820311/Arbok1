@@ -28,9 +28,85 @@ export function getAudioCacheDir(): string {
   );
 }
 
+export function getUserBinDir(): string {
+  return path.join(getBaseDataDir(), "bin");
+}
+
+export function getBundledBinDir(): string | null {
+  const explicit = process.env.ARBOK_BUNDLED_BIN_DIR?.trim();
+  if (explicit) {
+    return fs.existsSync(/*turbopackIgnore: true*/ explicit) ? explicit : null;
+  }
+
+  const candidates = [
+    // Packaged Electron app: cwd is Contents/Resources/standalone -> ../bin
+    path.resolve(process.cwd(), "..", "bin"),
+    // Local build / dev staged bundled binaries
+    path.join(process.cwd(), "build", "bundled-bin"),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ dir)) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function isExecutableFile(filePath: string): boolean {
+  try {
+    const stat = fs.statSync(/*turbopackIgnore: true*/ filePath);
+    if (!stat.isFile()) return false;
+    fs.accessSync(/*turbopackIgnore: true*/ filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isBundledBinaryPath(binPath: string | null): boolean {
+  if (!binPath) return false;
+  const bundledDir = getBundledBinDir();
+  if (!bundledDir) return false;
+  const resolvedBin = path.resolve(binPath);
+  const resolvedDir = path.resolve(bundledDir);
+  return (
+    resolvedBin === resolvedDir ||
+    resolvedBin.startsWith(`${resolvedDir}${path.sep}`)
+  );
+}
+
 export function resolveBinary(candidates: string[]): string | null {
+  const bareNames: string[] = [];
+  const seenNames = new Set<string>();
   for (const candidate of candidates) {
-    if (candidate.startsWith("/") && fs.existsSync(candidate)) {
+    const base = path.basename(candidate.trim());
+    if (base && !seenNames.has(base)) {
+      seenNames.add(base);
+      bareNames.push(base);
+    }
+  }
+
+  // 1. Prefer app-bundled binaries (Arbok.app/Contents/Resources/bin) and user-managed bin dir
+  const managedDirs = [getBundledBinDir(), getUserBinDir()].filter(
+    (d): d is string => Boolean(d)
+  );
+  for (const dir of managedDirs) {
+    for (const name of bareNames) {
+      const candidatePath = path.join(/*turbopackIgnore: true*/ dir, name);
+      if (isExecutableFile(candidatePath)) {
+        return candidatePath;
+      }
+    }
+  }
+
+  // Allow tests/verification to simulate a clean Mac without Homebrew/system CLIs
+  if (process.env.ARBOK_IGNORE_SYSTEM_BINS === "1") {
+    return null;
+  }
+
+  // 2. Fallback to system / Homebrew paths
+  for (const candidate of candidates) {
+    if (candidate.startsWith("/") && isExecutableFile(candidate)) {
       return candidate;
     }
     try {
@@ -38,7 +114,7 @@ export function resolveBinary(candidates: string[]): string | null {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
-      if (found) return found;
+      if (found && isExecutableFile(found)) return found;
     } catch {
       // Try next candidate path.
     }
@@ -104,26 +180,40 @@ export function inspectEnvironment(): EnvDependency[] {
   const dbExists = dbPath === ":memory:" || fs.existsSync(dbPath);
   const installedModels = listLocalAsrModels().filter((m) => m.installed).length;
 
+  const formatVersion = (binPath: string | null, rawVer: string): string => {
+    if (!binPath) return "未安装";
+    return isBundledBinaryPath(binPath) ? `内置 · ${rawVer}` : rawVer;
+  };
+
   return [
     {
       name: "yt-dlp",
       available: Boolean(ytdlp),
       path: ytdlp ?? "未检测到",
-      version: ytdlp ? getBinaryVersion(ytdlp, ["--version"]) : "未安装",
+      version: formatVersion(
+        ytdlp,
+        ytdlp ? getBinaryVersion(ytdlp, ["--version"]) : "未安装"
+      ),
       installHint: "brew install yt-dlp",
     },
     {
       name: "ffmpeg",
       available: Boolean(ffmpeg),
       path: ffmpeg ?? "未检测到",
-      version: ffmpeg ? getBinaryVersion(ffmpeg, ["-version"]) : "未安装",
+      version: formatVersion(
+        ffmpeg,
+        ffmpeg ? getBinaryVersion(ffmpeg, ["-version"]) : "未安装"
+      ),
       installHint: "brew install ffmpeg",
     },
     {
       name: "llama-mtmd-cli (Qwen3-ASR 本地引擎)",
       available: Boolean(llamaMtmd),
       path: llamaMtmd ?? "未检测到",
-      version: llamaMtmd ? getBinaryVersion(llamaMtmd, ["--version"]) : "未安装",
+      version: formatVersion(
+        llamaMtmd,
+        llamaMtmd ? getBinaryVersion(llamaMtmd, ["--version"]) : "未安装"
+      ),
       installHint: "brew install llama.cpp",
     },
     {
@@ -131,7 +221,7 @@ export function inspectEnvironment(): EnvDependency[] {
       available: Boolean(whisper),
       path: whisper ?? "未检测到",
       version: whisper
-        ? `Metal/CPU 就绪 · 已下载 ${installedModels} 个模型`
+        ? `${isBundledBinaryPath(whisper) ? "内置 " : ""}Metal/CPU 就绪 · 已下载 ${installedModels} 个模型`
         : "未安装",
       installHint: "brew install whisper-cpp",
     },

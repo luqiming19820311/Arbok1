@@ -3624,7 +3624,26 @@ export function ArbokApp() {
     });
     const data = await res.json();
     if (!res.ok) {
-      toaster.error(data.error ?? "启动 ASR 转写失败");
+      const errMsg = data.error ?? "启动 ASR 转写失败";
+      setAsrJobs((prev) => ({
+        ...prev,
+        [epId]: {
+          episodeId: epId,
+          engine: settings.asrEngine,
+          provider:
+            settings.asrEngine === "cloud"
+              ? settings.cloudAsrProvider
+              : settings.localAsrModelId,
+          status: "failed",
+          progress: 0,
+          message: "转写未启动，请先完成引擎配置",
+          completedChunks: 0,
+          totalChunks: 1,
+          error: errMsg,
+          updatedAt: Date.now(),
+        },
+      }));
+      toaster.error(errMsg);
       return;
     }
     if (data.job) {
@@ -4799,6 +4818,7 @@ export function ArbokApp() {
               translationPair={settings.translationPair ?? "auto-zh"}
               autoScroll={autoScroll}
               asrEngine={settings.asrEngine}
+              localAsrModelId={settings.localAsrModelId}
               asrJob={asrJobs[currentEpisode.id] ?? null}
               translationProgress={translationProgress}
               guideTemplate={settings.guideTemplate}
