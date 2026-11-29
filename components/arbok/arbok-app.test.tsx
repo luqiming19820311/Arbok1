@@ -419,6 +419,19 @@ test("desktop OTA updater supports Stable/Beta channel switching, auto-download,
     await user.click(screen.getByRole("button", { name: /偏好设置/ }));
     await user.click(screen.getByRole("tab", { name: "关于" }));
 
+    // Beta update toggle is hidden by default until "Arbok" in About tab is triple-clicked
+    expect(
+      screen.queryByRole("checkbox", { name: "接收测试版更新（Beta）" })
+    ).toBeNull();
+
+    const brandTrigger = screen.getByRole("button", { name: "Arbok" });
+    await user.click(brandTrigger);
+    await user.click(brandTrigger);
+    expect(
+      screen.queryByRole("checkbox", { name: "接收测试版更新（Beta）" })
+    ).toBeNull();
+    await user.click(brandTrigger);
+
     const betaCheckbox = screen.getByRole("checkbox", {
       name: "接收测试版更新（Beta）",
     });
@@ -437,6 +450,24 @@ test("desktop OTA updater supports Stable/Beta channel switching, auto-download,
     });
     await user.click(installBtn);
     expect(quitAndInstall).toHaveBeenCalledTimes(1);
+
+    // Triple-clicking "Arbok" again hides the Beta update option
+    await user.click(brandTrigger);
+    await user.click(brandTrigger);
+    await user.click(brandTrigger);
+    expect(
+      screen.queryByRole("checkbox", { name: "接收测试版更新（Beta）" })
+    ).toBeNull();
+
+    // Verify Cloud TTS providers aligned with SubCast + model auto-detect button
+    await user.click(screen.getByRole("tab", { name: /语音播报/ }));
+    await user.click(screen.getByRole("button", { name: /云端服务/ }));
+    expect(screen.getByRole("button", { name: "DeepSeek" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "DeepSeek 兼容" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Fish Audio" }));
+    await user.click(screen.getByRole("button", { name: "自动识别" }));
+    expect(screen.getByRole("button", { name: "speech-1.6" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "s1" })).toBeTruthy();
   } finally {
     (window as unknown as { arbokDesktop?: unknown }).arbokDesktop = prevDesktop;
   }

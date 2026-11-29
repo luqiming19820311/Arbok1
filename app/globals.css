@@ -72,6 +72,23 @@ body {
   font-family: var(--ui-font-mono);
 }
 
+.arbok-drag-region {
+  -webkit-app-region: drag;
+}
+
+.arbok-no-drag,
+.arbok-drag-region button,
+.arbok-drag-region a,
+.arbok-drag-region input,
+.arbok-drag-region textarea,
+.arbok-drag-region select,
+.arbok-drag-region [role="button"],
+.arbok-drag-region [role="tab"],
+.arbok-drag-region [role="radio"],
+.arbok-drag-region [role="combobox"] {
+  -webkit-app-region: no-drag;
+}
+
 /* Override web.css default panel padding and minimum widths for Arbok's desktop layout */
 .arbok-resizable [data-slot="resizable-panel"] {
   padding: 0;

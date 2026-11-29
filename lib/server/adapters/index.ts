@@ -1,6 +1,7 @@
 import type { Episode, Subscription, TranscriptSegment } from "@/components/arbok/types";
 import {
   getEpisodeById,
+  listEpisodes,
   listSubscriptions,
   replaceEpisodeTranscript,
   updateEpisodeFields,
@@ -21,6 +22,7 @@ export interface IngestResult {
   subscription?: Subscription;
   episode: Episode;
   addedCount: number;
+  updatedCount: number;
   totalParsed: number;
 }
 
@@ -64,7 +66,7 @@ export async function ingestUrl(
   } else if (/bilibili\.com|b23\.tv/i.test(url)) {
     parsed = await parseBilibiliUrl(url, options);
   } else if (/xiaoyuzhoufm\.com/i.test(url)) {
-    parsed = await parseXiaoyuzhouUrl(url, options?.fetchImpl);
+    parsed = await parseXiaoyuzhouUrl(url, options);
   } else if (/podcasts\.apple\.com/i.test(url)) {
     parsed = await parseApplePodcastsUrl(url, options);
   } else {
@@ -76,6 +78,7 @@ export async function ingestUrl(
   }
 
   let addedCount = 0;
+  let updatedCount = 0;
   let primaryEpisode: Episode | null = null;
 
   /* Insert oldest-to-newest so the latest feed/channel episode gets the newest created_at and surfaces first. */
@@ -84,6 +87,7 @@ export async function ingestUrl(
     const ep = reversed[i];
     const res = upsertEpisodeByExternalId(ep);
     if (res.created) addedCount += 1;
+    else if (res.updated) updatedCount += 1;
     if (i === reversed.length - 1) primaryEpisode = res.episode;
   }
 
@@ -96,6 +100,7 @@ export async function ingestUrl(
     subscription: parsed.subscription,
     episode: primaryEpisode,
     addedCount,
+    updatedCount,
     totalParsed: parsed.episodes.length,
   };
 }
@@ -103,7 +108,13 @@ export async function ingestUrl(
 export async function refreshSubscriptions(
   sourceId?: string,
   fetchImpl?: typeof fetch
-): Promise<{ refreshedSources: number; newEpisodes: number; errors: string[] }> {
+): Promise<{
+  refreshedSources: number;
+  newEpisodes: number;
+  updatedEpisodes: number;
+  syncedSubtitles: number;
+  errors: string[];
+}> {
   const all = listSubscriptions();
   const targets = all.filter((sub) => {
     if (sourceId && sub.id !== sourceId) return false;
@@ -112,13 +123,45 @@ export async function refreshSubscriptions(
 
   let refreshedSources = 0;
   let newEpisodes = 0;
+  let updatedEpisodes = 0;
+  let syncedSubtitles = 0;
   const errors: string[] = [];
+  const perChannelLimit = sourceId ? 60 : 20;
 
   for (const sub of targets) {
     try {
-      const res = await ingestUrl(sub.sourceUrl!, { fetchImpl, limit: 10 });
+      const res = await ingestUrl(sub.sourceUrl!, {
+        fetchImpl,
+        limit: perChannelLimit,
+      });
       refreshedSources += 1;
       newEpisodes += res.addedCount;
+      updatedEpisodes += res.updatedCount;
+
+      // On explicit single-channel refresh, also check latest un-subtitled videos for official subtitles/metadata.
+      if (sourceId) {
+        const channelEps = listEpisodes()
+          .filter(
+            (e) =>
+              e.subId === sub.id &&
+              e.transcript.length === 0 &&
+              !/arbok/i.test(e.pageUrl)
+          )
+          .sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
+          .slice(0, 4);
+        for (const ep of channelEps) {
+          try {
+            const subRes = await fetchOfficialSubtitlesForEpisode(ep.id, {
+              fetchImpl,
+            });
+            if (subRes.transcript.length > 0) {
+              syncedSubtitles += 1;
+            }
+          } catch {
+            // Non-blocking best-effort subtitle check for individual videos.
+          }
+        }
+      }
     } catch (err) {
       errors.push(
         `${sub.name}: ${err instanceof Error ? err.message : "刷新失败"}`
@@ -126,7 +169,13 @@ export async function refreshSubscriptions(
     }
   }
 
-  return { refreshedSources, newEpisodes, errors };
+  return {
+    refreshedSources,
+    newEpisodes,
+    updatedEpisodes,
+    syncedSubtitles,
+    errors,
+  };
 }
 
 export async function fetchOfficialSubtitlesForEpisode(

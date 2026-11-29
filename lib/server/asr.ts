@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -251,13 +252,111 @@ export async function runIsolatedSubprocess(
   });
 }
 
+export interface CloudAsrChunkPlan {
+  chunkDurationSec: number;
+  format: "wav" | "mp3";
+  maxBytesWithoutSplit: number;
+  forceTranscode: boolean;
+}
+
+export function getCloudAsrChunkPlan(
+  provider: CloudAsrProviderId
+): CloudAsrChunkPlan {
+  switch (provider) {
+    case "deepseek-asr":
+      // DeepSeek /v1/tools/asr requires 16-bit PCM WAV or Ogg Opus, <= 120s and <= 8 MiB per request.
+      return {
+        chunkDurationSec: 90,
+        format: "wav",
+        maxBytesWithoutSplit: 7 * 1024 * 1024,
+        forceTranscode: true,
+      };
+    case "zhipu-asr":
+      // Zhipu GLM-ASR synchronous transcription accepts <= 30s per request.
+      return {
+        chunkDurationSec: 28,
+        format: "mp3",
+        maxBytesWithoutSplit: 4 * 1024 * 1024,
+        forceTranscode: true,
+      };
+    case "doubao":
+      // Volcengine Doubao Flash ASR recommends <= 5 min segments (base64 JSON payload).
+      return {
+        chunkDurationSec: 300,
+        format: "mp3",
+        maxBytesWithoutSplit: 12 * 1024 * 1024,
+        forceTranscode: false,
+      };
+    case "siliconflow":
+    case "stepfun-asr":
+      // Text-only or SSE providers benefit from shorter 3-minute chunks for better timestamp density.
+      return {
+        chunkDurationSec: 180,
+        format: "mp3",
+        maxBytesWithoutSplit: 12 * 1024 * 1024,
+        forceTranscode: false,
+      };
+    default:
+      return {
+        chunkDurationSec: 600,
+        format: "mp3",
+        maxBytesWithoutSplit: 18 * 1024 * 1024,
+        forceTranscode: false,
+      };
+  }
+}
+
 export function resolveCloudAsrTranscriptionUrl(
   rawBaseUrl: string,
-  provider: CloudAsrProviderId
+  provider: CloudAsrProviderId,
+  model?: string
 ): string {
   const preset = getCloudAsrPreset(provider);
   const trimmed = (rawBaseUrl || preset.endpoint).trim().replace(/\/+$/, "");
   if (!trimmed) return preset.endpoint;
+
+  if (provider === "deepseek-asr") {
+    if (/\/tools\/asr$/i.test(trimmed) || /\/(?:audio\/)?transcriptions$/i.test(trimmed)) {
+      return trimmed;
+    }
+    if (/^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(trimmed)) {
+      if (/\/v\d+(?:alpha|beta)?$/i.test(trimmed)) {
+        return `${trimmed}/tools/asr`;
+      }
+      return `${trimmed}/v1/tools/asr`;
+    }
+  }
+
+  if (provider === "doubao") {
+    if (
+      /\/auc\/bigmodel\/recognize\/flash$/i.test(trimmed) ||
+      /\/(?:audio\/)?transcriptions$/i.test(trimmed)
+    ) {
+      return trimmed;
+    }
+    if (/bytedance\.com|volces\.com|bytepluses\.com/i.test(trimmed)) {
+      if (/\/api\/v3$/i.test(trimmed)) {
+        return `${trimmed}/auc/bigmodel/recognize/flash`;
+      }
+      return `${trimmed}/api/v3/auc/bigmodel/recognize/flash`;
+    }
+  }
+
+  if (provider === "stepfun-asr") {
+    if (/\/audio\/asr\/sse$/i.test(trimmed) || /\/(?:audio\/)?transcriptions$/i.test(trimmed)) {
+      return trimmed;
+    }
+    const effectiveModel = (model || preset.defaultModel).toLowerCase();
+    if (
+      /api\.stepfun\.(?:com|ai)/i.test(trimmed) &&
+      effectiveModel.includes("stepaudio")
+    ) {
+      return /\/v\d+$/i.test(trimmed)
+        ? `${trimmed}/audio/asr/sse`
+        : `${trimmed}/v1/audio/asr/sse`;
+    }
+  }
+
   if (/\/(?:audio\/)?transcriptions$/i.test(trimmed)) {
     return trimmed;
   }
@@ -265,6 +364,116 @@ export function resolveCloudAsrTranscriptionUrl(
     return `${trimmed}/audio/transcriptions`;
   }
   return `${trimmed}/v1/audio/transcriptions`;
+}
+
+function parseDoubaoAsrCredentials(rawKey: string): {
+  appKey?: string;
+  accessKey?: string;
+  apiKey?: string;
+} {
+  const trimmed = rawKey.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed) as {
+        appId?: string;
+        app_id?: string;
+        appKey?: string;
+        app_key?: string;
+        accessToken?: string;
+        accessKey?: string;
+        access_key?: string;
+        token?: string;
+      };
+      const appKey = obj.appKey ?? obj.app_key ?? obj.appId ?? obj.app_id;
+      const accessKey =
+        obj.accessKey ?? obj.access_key ?? obj.accessToken ?? obj.token;
+      if (appKey && accessKey) {
+        return { appKey: appKey.trim(), accessKey: accessKey.trim() };
+      }
+    } catch {
+      // Fall through to delimiter parsing.
+    }
+  }
+  const sepIdx = trimmed.search(/[:|]/);
+  if (sepIdx > 0 && sepIdx < trimmed.length - 1) {
+    const left = trimmed.slice(0, sepIdx).trim();
+    const right = trimmed.slice(sepIdx + 1).trim();
+    if (/^\d{5,}$/.test(left) && right.length >= 8) {
+      return { appKey: left, accessKey: right };
+    }
+  }
+  return { apiKey: trimmed };
+}
+
+function formatCloudAsrFetchError(
+  label: string,
+  endpoint: string,
+  err: unknown
+): Error {
+  if (err instanceof Error && err.name === "AbortError") {
+    return new Error("ASR 任务已被用户取消");
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  const cause =
+    err instanceof Error && "cause" in err
+      ? (err.cause as { code?: string; message?: string } | undefined)
+      : undefined;
+  const detail = [cause?.code, cause?.message].filter(Boolean).join(" ");
+  return new Error(
+    `云端 ASR (${label}) 网络请求失败：${msg}${detail ? ` (${detail})` : ""} [${endpoint}]（请检查「网络与代理」设置或接口地址）`
+  );
+}
+
+function formatPlainTextToSegments(
+  text: string,
+  spanSec: number
+): Array<{ start: number; end: number; orig: string }> {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  const safeSpan = Math.max(2, Number.isFinite(spanSec) && spanSec > 0 ? spanSec : 30);
+  const split = splitQwen3TextToTimedSegments(cleaned, 0, safeSpan);
+  if (split.length > 0) return split;
+  return [{ start: 0, end: Number(safeSpan.toFixed(2)), orig: cleaned }];
+}
+
+function parseOpenAiAsrResponseBody(
+  rawText: string,
+  fallbackSpanSec: number
+): Array<{ start: number; end: number; orig: string }> {
+  const trimmed = rawText.trim();
+  if (!trimmed) return [];
+  if (trimmed.includes("-->")) {
+    const parsedSrt = parseSrtOrVtt(trimmed);
+    if (parsedSrt.length > 0) return parsedSrt;
+  }
+  try {
+    const data = JSON.parse(trimmed) as {
+      text?: string;
+      duration?: number;
+      duration_ms?: number;
+      segments?: Array<{ start: number; end: number; text: string }>;
+    };
+    if (Array.isArray(data.segments) && data.segments.length > 0) {
+      return data.segments
+        .map((s) => ({
+          start: Number((s.start ?? 0).toFixed(2)),
+          end: Number((s.end ?? 0).toFixed(2)),
+          orig: (s.text ?? "").trim(),
+        }))
+        .filter((s) => s.orig.length > 0);
+    }
+    const text = data.text?.trim();
+    if (!text) return [];
+    const span =
+      typeof data.duration_ms === "number" && data.duration_ms > 0
+        ? data.duration_ms / 1000
+        : typeof data.duration === "number" && data.duration > 0
+          ? data.duration
+          : fallbackSpanSec;
+    return formatPlainTextToSegments(text, span);
+  } catch {
+    return formatPlainTextToSegments(trimmed, fallbackSpanSec);
+  }
 }
 
 export async function transcribeChunkWithCloudApi(
@@ -275,68 +484,288 @@ export async function transcribeChunkWithCloudApi(
     model?: string;
     apiKey: string;
     language?: string;
+    chunkDurationSec?: number;
     fetchImpl?: typeof fetch;
     signal?: AbortSignal;
   }
 ): Promise<Array<{ start: number; end: number; orig: string }>> {
   const preset = getCloudAsrPreset(options.provider);
-  const doFetch = options.fetchImpl ?? fetch;
+  const doFetch = options.fetchImpl ?? proxyFetch;
   const audioBytes = fs.readFileSync(chunkPath);
-  const ext = path.extname(chunkPath).slice(1) || "mp3";
-  const mime = ext === "wav" ? "audio/wav" : ext === "m4a" ? "audio/mp4" : "audio/mpeg";
-
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([audioBytes], { type: mime }),
-    path.basename(chunkPath)
-  );
-  form.append("model", options.model || preset.defaultModel);
-  form.append("response_format", "verbose_json");
-  if (options.language) {
-    form.append("language", options.language);
-  }
-
+  const ext = (path.extname(chunkPath).slice(1) || "mp3").toLowerCase();
+  const mime =
+    ext === "wav"
+      ? "audio/wav"
+      : ext === "ogg" || ext === "opus"
+        ? "audio/ogg"
+        : ext === "m4a"
+          ? "audio/mp4"
+          : ext === "flac"
+            ? "audio/flac"
+            : "audio/mpeg";
+  const model = (options.model || preset.defaultModel).trim();
   const endpoint = resolveCloudAsrTranscriptionUrl(
     options.baseUrl || preset.endpoint,
-    options.provider
+    options.provider,
+    model
   );
-  const headers: Record<string, string> = {};
-  if (options.apiKey?.trim()) {
-    headers.Authorization = `Bearer ${options.apiKey.trim()}`;
+  const fallbackSpanSec =
+    options.chunkDurationSec ?? getCloudAsrChunkPlan(options.provider).chunkDurationSec;
+
+  const safeFetch = async (
+    url: string,
+    init: RequestInit
+  ): Promise<Response> => {
+    try {
+      return await doFetch(url, init);
+    } catch (err) {
+      throw formatCloudAsrFetchError(preset.label, url, err);
+    }
+  };
+
+  // 1. DeepSeek native ASR: POST https://api.deepseek.com/v1/tools/asr (multipart file only)
+  if (
+    options.provider === "deepseek-asr" &&
+    /\/tools\/asr$/i.test(endpoint)
+  ) {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([audioBytes], { type: mime }),
+      path.basename(chunkPath)
+    );
+    const headers: Record<string, string> = {};
+    if (options.apiKey?.trim()) {
+      headers.Authorization = `Bearer ${options.apiKey.trim()}`;
+    }
+    const res = await safeFetch(endpoint, {
+      method: "POST",
+      headers,
+      body: form,
+      signal: options.signal,
+    });
+    if (!res.ok) {
+      const errBody = (await res.text()).slice(0, 260);
+      throw new Error(
+        `云端 ASR (${preset.label}) 请求失败 (${res.status})：${errBody}`
+      );
+    }
+    return parseOpenAiAsrResponseBody(await res.text(), fallbackSpanSec);
   }
 
-  const res = await doFetch(endpoint, {
-    method: "POST",
-    headers,
-    body: form,
-    signal: options.signal,
-  });
+  // 2. Volcengine Doubao V3 Flash ASR: JSON + base64 audio + X-Api-* headers
+  if (
+    options.provider === "doubao" &&
+    /\/auc\/bigmodel\/recognize\/flash$/i.test(endpoint)
+  ) {
+    const creds = parseDoubaoAsrCredentials(options.apiKey || "");
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "X-Api-Resource-Id": "volc.bigasr.auc_turbo",
+      "X-Api-Request-Id": crypto.randomUUID(),
+      "X-Api-Sequence": "-1",
+    };
+    if (creds.appKey && creds.accessKey) {
+      headers["X-Api-App-Key"] = creds.appKey;
+      headers["X-Api-Access-Key"] = creds.accessKey;
+    } else if (creds.apiKey) {
+      headers["X-Api-Key"] = creds.apiKey;
+    }
+
+    const res = await safeFetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user: { uid: "arbok-user" },
+        audio: { data: audioBytes.toString("base64") },
+        request: {
+          model_name: model || "bigmodel",
+          enable_itn: true,
+          enable_punc: true,
+          show_utterances: true,
+        },
+      }),
+      signal: options.signal,
+    });
+
+    const apiStatusCode = res.headers.get("x-api-status-code");
+    const apiStatusMsg = res.headers.get("x-api-message");
+    if (!res.ok || (apiStatusCode && apiStatusCode !== "20000000")) {
+      const bodySnippet = (await res.text()).slice(0, 260);
+      throw new Error(
+        `云端 ASR (${preset.label}) 请求失败 (${res.status}${apiStatusCode ? ` / ${apiStatusCode}` : ""})：${apiStatusMsg || bodySnippet}`
+      );
+    }
+
+    const payload = (await res.json()) as {
+      result?: {
+        text?: string;
+        utterances?: Array<{
+          start_time?: number;
+          end_time?: number;
+          text?: string;
+        }>;
+      };
+      audio_info?: { duration?: number };
+    };
+    const utterances = payload.result?.utterances;
+    if (Array.isArray(utterances) && utterances.length > 0) {
+      return utterances
+        .map((u) => ({
+          start: Number(((u.start_time ?? 0) / 1000).toFixed(2)),
+          end: Number(((u.end_time ?? 0) / 1000).toFixed(2)),
+          orig: (u.text ?? "").trim(),
+        }))
+        .filter((s) => s.orig.length > 0);
+    }
+    const text = payload.result?.text?.trim() ?? "";
+    const durSec =
+      typeof payload.audio_info?.duration === "number" &&
+      payload.audio_info.duration > 0
+        ? payload.audio_info.duration / 1000
+        : fallbackSpanSec;
+    return formatPlainTextToSegments(text, durSec);
+  }
+
+  // 3. StepFun StepAudio SSE ASR: POST /v1/audio/asr/sse with JSON base64 payload
+  if (
+    options.provider === "stepfun-asr" &&
+    /\/audio\/asr\/sse$/i.test(endpoint)
+  ) {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    };
+    if (options.apiKey?.trim()) {
+      headers.Authorization = `Bearer ${options.apiKey.trim()}`;
+    }
+    const res = await safeFetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        audio: { data: audioBytes.toString("base64") },
+        input: {
+          transcription: {
+            model,
+            language: options.language || undefined,
+            enable_itn: true,
+          },
+          format: { type: ext === "m4a" ? "mp4" : ext },
+        },
+      }),
+      signal: options.signal,
+    });
+
+    if (res.ok) {
+      const rawSse = await res.text();
+      const textParts: string[] = [];
+      let finalText = "";
+      for (const line of rawSse.split(/\r?\n/)) {
+        const cleaned = line.replace(/^data:\s*/, "").trim();
+        if (!cleaned || cleaned === "[DONE]") continue;
+        try {
+          const ev = JSON.parse(cleaned) as {
+            type?: string;
+            delta?: string;
+            text?: string;
+            transcript?: string;
+          };
+          if (typeof ev.delta === "string") textParts.push(ev.delta);
+          if (typeof ev.text === "string" && ev.text.trim()) {
+            finalText = ev.text.trim();
+          } else if (typeof ev.transcript === "string" && ev.transcript.trim()) {
+            finalText = ev.transcript.trim();
+          }
+        } catch {
+          // Ignore non-JSON SSE control lines.
+        }
+      }
+      const combined = finalText || textParts.join("").trim();
+      return formatPlainTextToSegments(combined, fallbackSpanSec);
+    }
+
+    if (res.status !== 404 && res.status !== 405) {
+      throw new Error(
+        `云端 ASR (${preset.label}) 请求失败 (${res.status})：${(await res.text()).slice(0, 260)}`
+      );
+    }
+    // Fall through to standard OpenAI /audio/transcriptions if SSE route is not supported by custom gateway.
+  }
+
+  // 4. OpenAI-compatible multipart /audio/transcriptions (Groq, OpenAI, SiliconFlow, Zhipu, StepFun fallback, Local)
+  const transcribeEndpoint = /\/audio\/asr\/sse$/i.test(endpoint)
+    ? endpoint.replace(/\/audio\/asr\/sse$/i, "/audio/transcriptions")
+    : endpoint;
+
+  const isOpenAiNewTranscribe =
+    options.provider === "openai" &&
+    /(?:gpt-4o|transcribe)/i.test(model) &&
+    !/whisper/i.test(model);
+  const omitResponseFormat =
+    options.provider === "siliconflow" || options.provider === "zhipu-asr";
+  const initialResponseFormat: "verbose_json" | "json" | null =
+    omitResponseFormat
+      ? null
+      : isOpenAiNewTranscribe || options.provider === "stepfun-asr"
+        ? "json"
+        : "verbose_json";
+
+  const sendMultipart = async (
+    responseFormat: "verbose_json" | "json" | null
+  ): Promise<Response> => {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([audioBytes], { type: mime }),
+      path.basename(chunkPath)
+    );
+    form.append("model", model);
+    if (responseFormat) {
+      form.append("response_format", responseFormat);
+    }
+    if (options.provider === "zhipu-asr") {
+      form.append("stream", "false");
+    }
+    if (
+      options.language &&
+      options.provider !== "siliconflow" &&
+      options.provider !== "zhipu-asr"
+    ) {
+      form.append("language", options.language);
+    }
+
+    const headers: Record<string, string> = {};
+    if (options.apiKey?.trim()) {
+      headers.Authorization = `Bearer ${options.apiKey.trim()}`;
+    }
+
+    return safeFetch(transcribeEndpoint, {
+      method: "POST",
+      headers,
+      body: form,
+      signal: options.signal,
+    });
+  };
+
+  let res = await sendMultipart(initialResponseFormat);
+  if (!res.ok && initialResponseFormat === "verbose_json" && (res.status === 400 || res.status === 422)) {
+    const firstErr = await res.text();
+    if (/response_format|verbose_json|unsupported|invalid/i.test(firstErr)) {
+      res = await sendMultipart("json");
+    } else {
+      throw new Error(
+        `云端 ASR (${preset.label}) 请求失败 (${res.status})：${firstErr.slice(0, 260)}`
+      );
+    }
+  }
 
   if (!res.ok) {
     throw new Error(
-      `云端 ASR (${preset.label}) 请求失败 (${res.status})：${(await res.text()).slice(0, 220)}`
+      `云端 ASR (${preset.label}) 请求失败 (${res.status})：${(await res.text()).slice(0, 260)}`
     );
   }
 
-  const data = (await res.json()) as {
-    text?: string;
-    segments?: Array<{ start: number; end: number; text: string }>;
-  };
-
-  if (Array.isArray(data.segments) && data.segments.length > 0) {
-    return data.segments
-      .map((s) => ({
-        start: Number(s.start.toFixed(2)),
-        end: Number(s.end.toFixed(2)),
-        orig: s.text.trim(),
-      }))
-      .filter((s) => s.orig.length > 0);
-  }
-
-  const fallbackText = data.text?.trim();
-  if (!fallbackText) return [];
-  return [{ start: 0, end: 15, orig: fallbackText }];
+  return parseOpenAiAsrResponseBody(await res.text(), fallbackSpanSec);
 }
 
 export async function transcribeChunksWithCheckpoint(
@@ -362,7 +791,12 @@ export async function transcribeChunksWithCheckpoint(
     Array<{ start: number; end: number; orig: string }>
   >();
 
-  if (existingCkpt?.completedSegments) {
+  if (
+    existingCkpt?.completedSegments &&
+    existingCkpt.chunkDurationSec === options.chunkDurationSec &&
+    existingCkpt.chunkFiles.length === chunkFiles.length &&
+    existingCkpt.chunkFiles.every((f, idx) => f === chunkFiles[idx])
+  ) {
     for (const entry of existingCkpt.completedSegments) {
       completedMap.set(entry.chunkIndex, entry.segments);
     }
@@ -424,6 +858,12 @@ export async function transcribeChunksWithCheckpoint(
         orig: seg.orig,
       }));
       completedMap.set(idx, adjusted);
+      const partialMerged = [...completedMap.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .flatMap(([, segs]) => segs);
+      if (partialMerged.length > 0 && chunkFiles.length > 1) {
+        replaceEpisodeTranscript(episodeId, partialMerged);
+      }
       persistCheckpoint(
         "transcribing",
         `已完成 ${completedMap.size}/${chunkFiles.length} 段转写`
@@ -698,11 +1138,15 @@ async function ensureEpisodeAudioFile(
 async function splitAudioForCloud(
   episodeId: string,
   audioPath: string,
-  chunkDurationSec: number,
+  plan: CloudAsrChunkPlan,
   signal: AbortSignal
 ): Promise<string[]> {
   const stat = fs.statSync(audioPath);
-  if (stat.size <= 18 * 1024 * 1024) {
+  const ext = path.extname(audioPath).slice(1).toLowerCase();
+  const formatMatches =
+    (plan.format === "wav" && ext === "wav") ||
+    (plan.format === "mp3" && ext === "mp3");
+  if (!plan.forceTranscode && formatMatches && stat.size <= plan.maxBytesWithoutSplit) {
     return [audioPath];
   }
 
@@ -712,43 +1156,71 @@ async function splitAudioForCloud(
     "ffmpeg",
   ]);
   if (!ffmpeg) {
+    if (plan.format === "wav" && ext !== "wav") {
+      throw new Error(
+        "DeepSeek ASR 仅支持 16-bit PCM WAV / Opus 格式，请先安装 ffmpeg（brew install ffmpeg）以自动转码切分音频。"
+      );
+    }
     return [audioPath];
   }
 
-  const chunkDir = path.join(getAudioCacheDir(), episodeId, "chunks");
+  const targetExt = plan.format;
+  const chunkDir = path.join(
+    getAudioCacheDir(),
+    episodeId,
+    `chunks_${targetExt}_${plan.chunkDurationSec}`
+  );
   fs.mkdirSync(chunkDir, { recursive: true });
   const existingChunks = fs
     .readdirSync(chunkDir)
-    .filter((f) => f.startsWith("chunk_") && f.endsWith(".mp3"))
+    .filter((f) => f.startsWith("chunk_") && f.endsWith(`.${targetExt}`))
     .sort()
     .map((f) => path.join(chunkDir, f));
   if (existingChunks.length > 0) {
     return existingChunks;
   }
 
-  const pattern = path.join(chunkDir, "chunk_%03d.mp3");
-  await runIsolatedSubprocess(
-    ffmpeg,
-    [
-      "-y",
-      "-i",
-      audioPath,
-      "-f",
-      "segment",
-      "-segment_time",
-      String(chunkDurationSec),
-      "-c:a",
-      "libmp3lame",
-      "-b:a",
-      "64k",
-      pattern,
-    ],
-    { episodeId, signal }
-  );
+  const pattern = path.join(chunkDir, `chunk_%03d.${targetExt}`);
+  const ffmpegArgs =
+    targetExt === "wav"
+      ? [
+          "-y",
+          "-i",
+          audioPath,
+          "-vn",
+          "-ac",
+          "1",
+          "-ar",
+          "16000",
+          "-c:a",
+          "pcm_s16le",
+          "-f",
+          "segment",
+          "-segment_time",
+          String(plan.chunkDurationSec),
+          pattern,
+        ]
+      : [
+          "-y",
+          "-i",
+          audioPath,
+          "-vn",
+          "-f",
+          "segment",
+          "-segment_time",
+          String(plan.chunkDurationSec),
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          "64k",
+          pattern,
+        ];
+
+  await runIsolatedSubprocess(ffmpeg, ffmpegArgs, { episodeId, signal });
 
   return fs
     .readdirSync(chunkDir)
-    .filter((f) => f.startsWith("chunk_") && f.endsWith(".mp3"))
+    .filter((f) => f.startsWith("chunk_") && f.endsWith(`.${targetExt}`))
     .sort()
     .map((f) => path.join(chunkDir, f));
 }
@@ -1666,6 +2138,7 @@ export function startAsrJob(
     try {
       const cloudPreset = getCloudAsrPreset(settings.cloudAsrProvider);
       const fallbackLlmKeyMap: Partial<Record<CloudAsrProviderId, string>> = {
+        doubao: "tts:doubao-tts",
         "deepseek-asr": "llm:deepseek",
         siliconflow: "llm:siliconflow",
         openai: "llm:openai",
@@ -1752,21 +2225,25 @@ export function startAsrJob(
           ignoreCheckpoint: force,
         });
       } else {
+        const chunkPlan = getCloudAsrChunkPlan(settings.cloudAsrProvider);
         saveAsrJob({
           ...initial,
           status: "splitting",
           progress: 25,
-          message: "正在检查音频体积并切分片段…",
+          message:
+            chunkPlan.format === "wav"
+              ? `正在转码为 16kHz WAV 并按 ${chunkPlan.chunkDurationSec} 秒切分音频…`
+              : "正在检查音频体积并切分片段…",
           updatedAt: Date.now(),
         });
         const chunks = await splitAudioForCloud(
           episodeId,
           audioPath,
-          600,
+          chunkPlan,
           controller.signal
         );
         await transcribeChunksWithCheckpoint(episodeId, chunks, {
-          chunkDurationSec: 600,
+          chunkDurationSec: chunkPlan.chunkDurationSec,
           provider: settings.cloudAsrProvider,
           baseUrl: settings.cloudAsrBaseUrl,
           model: settings.cloudAsrModel,

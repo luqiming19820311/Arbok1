@@ -348,7 +348,7 @@ export const CLOUD_ASR_PRESETS: CloudAsrPreset[] = [
   },
   {
     id: "deepseek-asr",
-    label: "DeepSeek 兼容转写",
+    label: "DeepSeek 语音转写",
     pillLabel: "DeepSeek",
     endpoint: "https://api.deepseek.com",
     defaultModel: "asr",
@@ -690,6 +690,7 @@ export interface CloudTtsPreset {
     | "xiaomi-mimo"
     | "openai-speech"
     | "doubao"
+    | "deepseek"
     | "qwen-dashscope"
     | "minimax"
     | "elevenlabs"
@@ -700,6 +701,7 @@ export interface CloudTtsPreset {
   voices: Array<{ value: string; label: string }>;
   description: string;
   requiresKey?: boolean;
+  hideModelField?: boolean;
   applyUrl?: string;
 }
 
@@ -711,22 +713,22 @@ export const CLOUD_TTS_PRESETS: CloudTtsPreset[] = [
     protocol: "doubao",
     baseUrl: "https://openspeech.bytedance.com/api/v3/tts/unidirectional",
     defaultModel: "seed-tts-2.0",
-    models: ["seed-tts-2.0", "seed-tts-1.1"],
+    models: ["seed-tts-2.0", "volc.service_type.10029", "seed-tts-1.1"],
     voices: [
       { value: "zh_female_vv_uranus_bigtts", label: "Vivi 2.0" },
       { value: "zh_male_liufei_uranus_bigtts", label: "刘飞 2.0" },
       { value: "zh_female_xiaohe_uranus_bigtts", label: "小何 2.0" },
       { value: "zh_male_yunzhou_uranus_bigtts", label: "云舟 2.0" },
       { value: "zh_male_xiaotian_uranus_bigtts", label: "小天 2.0" },
-      { value: "zh_male_heimao_uranus_bigtts", label: "黑猫警长 2.0" },
-      { value: "zh_female_shunv_uranus_bigtts", label: "温柔淑女 2.0" },
+      { value: "zh_male_shenyeboke_uranus_bigtts", label: "深夜播客 2.0" },
+      { value: "zh_male_youyoujunzi_uranus_bigtts", label: "悠悠君子 2.0" },
       { value: "zh_female_sisi_uranus_bigtts", label: "爽快思思 2.0" },
       { value: "zh_female_cancan_uranus_bigtts", label: "知性灿灿 2.0" },
       { value: "en_male_tim_uranus_bigtts", label: "Tim" },
       { value: "en_female_dacey_uranus_bigtts", label: "Dacey" },
     ],
     description:
-      "字节火山引擎豆包大模型语音（V3 单向流接口）。API Key 支持直接填火山 API Key 或「AppID:AccessToken」格式；填过豆包 ASR 可留空复用。",
+      "中文自然度高，支持复刻音色和原生变速。支持直接填火山 API Key 或「AppID:AccessToken」格式；填过豆包 ASR 可留空复用。",
     requiresKey: true,
     applyUrl: "https://console.volcengine.com/speech/app",
   },
@@ -737,64 +739,65 @@ export const CLOUD_TTS_PRESETS: CloudTtsPreset[] = [
     protocol: "qwen-dashscope",
     baseUrl:
       "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
-    defaultModel: "qwen-tts",
-    models: ["qwen-tts", "qwen-tts-latest", "qwen3-tts-flash"],
+    defaultModel: "qwen3-tts-flash",
+    models: ["qwen3-tts-flash", "qwen-tts"],
     voices: [
-      { value: "Cherry", label: "Cherry（女声）" },
-      { value: "Serena", label: "Serena（温润女声）" },
-      { value: "Ethan", label: "Ethan（男声）" },
-      { value: "Chelsie", label: "Chelsie（双语）" },
-      { value: "Dylan", label: "Dylan（北京男声）" },
-      { value: "Jada", label: "Jada（上海女声）" },
-      { value: "Sunny", label: "Sunny（四川女声）" },
+      { value: "Cherry", label: "芊悦 Cherry" },
+      { value: "Ethan", label: "晨熙 Ethan" },
+      { value: "Chelsie", label: "千雪 Chelsie" },
+      { value: "Serena", label: "苏瑶 Serena" },
+      { value: "Dylan", label: "晓东 Dylan" },
+      { value: "Jada", label: "阿珍 Jada" },
+      { value: "Sunny", label: "晴儿 Sunny" },
     ],
     description:
-      "阿里云百炼通义 Qwen-TTS 原生多模态合成接口；若已在「AI 翻译」配置过通义千问 Key 可留空复用。",
+      "阿里云百炼，音质清晰，与通义千问共用 Key。朗读时文字会发送到 通义 Qwen-TTS。",
     requiresKey: true,
     applyUrl: "https://bailian.console.aliyun.com/",
   },
   {
     id: "minimax-tts",
-    label: "MiniMax 海螺语音 (speech-02)",
-    pillLabel: "MiniMax 海螺",
+    label: "MiniMax 语音 (speech-02 / 2.6)",
+    pillLabel: "MiniMax",
     protocol: "minimax",
-    baseUrl: "https://api.minimax.chat/v1/t2a_v2",
-    defaultModel: "speech-02-turbo",
-    models: ["speech-02-turbo", "speech-02-hd", "speech-01-turbo"],
+    baseUrl: "https://api.minimaxi.com/v1",
+    defaultModel: "speech-02-hd",
+    models: ["speech-02-hd", "speech-02-turbo", "speech-2.6-hd"],
     voices: [
-      { value: "female-shaonv", label: "活力少女" },
-      { value: "female-yujie", label: "知性御姐" },
       { value: "male-qn-qingse", label: "青涩青年" },
-      { value: "presenter_male", label: "播客男主播" },
-      { value: "presenter_female", label: "播客女主播" },
+      { value: "female-shaonv", label: "少女音色" },
+      { value: "male-qn-jingying", label: "精英青年" },
+      { value: "female-yujie", label: "御姐音色" },
+      { value: "presenter_male", label: "男性主持人" },
+      { value: "presenter_female", label: "女性主持人" },
+      { value: "audiobook_male_1", label: "有声书男声" },
       { value: "audiobook_female_1", label: "有声书女声" },
     ],
     description:
-      "MiniMax 海螺高拟真语音大模型，长文本播客朗读韵律自然，支持中英日多语种。",
+      "Speech 02 / 2.6，韵律自然，长文本播客朗读表现力极强，支持中英日多语种。",
     requiresKey: true,
     applyUrl: "https://platform.minimaxi.com/",
   },
   {
     id: "siliconflow-tts",
-    label: "硅基流动 CosyVoice2 / FishSpeech",
+    label: "硅基流动 CosyVoice2 / MOSS",
     pillLabel: "硅基流动",
     protocol: "openai-speech",
     baseUrl: "https://api.siliconflow.cn/v1",
     defaultModel: "FunAudioLLM/CosyVoice2-0.5B",
-    models: [
-      "FunAudioLLM/CosyVoice2-0.5B",
-      "fishaudio/fish-speech-1.5",
-    ],
+    models: ["FunAudioLLM/CosyVoice2-0.5B", "fnlp/MOSS-TTSD-v0.5"],
     voices: [
       { value: "FunAudioLLM/CosyVoice2-0.5B:anna", label: "Anna（沉稳女声）" },
-      { value: "FunAudioLLM/CosyVoice2-0.5B:bella", label: "Bella（清亮女声）" },
-      { value: "FunAudioLLM/CosyVoice2-0.5B:claire", label: "Claire（温柔女声）" },
       { value: "FunAudioLLM/CosyVoice2-0.5B:alex", label: "Alex（沉稳男声）" },
+      { value: "FunAudioLLM/CosyVoice2-0.5B:bella", label: "Bella（激情女声）" },
       { value: "FunAudioLLM/CosyVoice2-0.5B:benjamin", label: "Benjamin（低沉男声）" },
+      { value: "FunAudioLLM/CosyVoice2-0.5B:claire", label: "Claire（温柔女声）" },
+      { value: "FunAudioLLM/CosyVoice2-0.5B:charles", label: "Charles（磁性男声）" },
+      { value: "FunAudioLLM/CosyVoice2-0.5B:diana", label: "Diana（欢快女声）" },
       { value: "FunAudioLLM/CosyVoice2-0.5B:david", label: "David（欢快男声）" },
     ],
     description:
-      "硅基流动云端开源语音推理（CosyVoice2 / FishSpeech），性价比极高；已配硅基流动 AI Key 可留空复用。",
+      "CosyVoice2 / MOSS，价格低，与硅基流动共用 Key。朗读时文字会发送到 硅基流动。",
     requiresKey: true,
     applyUrl: "https://cloud.siliconflow.cn/account/ak",
   },
@@ -826,13 +829,15 @@ export const CLOUD_TTS_PRESETS: CloudTtsPreset[] = [
     models: ["gpt-4o-mini-tts", "tts-1", "tts-1-hd"],
     voices: [
       { value: "alloy", label: "Alloy" },
-      { value: "nova", label: "Nova" },
-      { value: "echo", label: "Echo" },
-      { value: "shimmer", label: "Shimmer" },
+      { value: "ash", label: "Ash" },
       { value: "coral", label: "Coral" },
+      { value: "echo", label: "Echo" },
+      { value: "nova", label: "Nova" },
+      { value: "onyx", label: "Onyx" },
       { value: "sage", label: "Sage" },
+      { value: "shimmer", label: "Shimmer" },
     ],
-    description: "标准 OpenAI /v1/audio/speech 语音合成接口；已配 OpenAI AI Key 可留空复用。",
+    description: "官方语音接口，与 OpenAI 模型共用 Key。朗读时文字会发送到 OpenAI。",
     requiresKey: true,
     applyUrl: "https://platform.openai.com/api-keys",
   },
@@ -843,14 +848,15 @@ export const CLOUD_TTS_PRESETS: CloudTtsPreset[] = [
     protocol: "elevenlabs",
     baseUrl: "https://api.elevenlabs.io/v1",
     defaultModel: "eleven_multilingual_v2",
-    models: ["eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_flash_v2_5"],
+    models: ["eleven_multilingual_v2", "eleven_flash_v2_5", "eleven_turbo_v2_5"],
     voices: [
-      { value: "21m00Tcm4TlvDq8ikWAM", label: "Rachel（自然女声）" },
-      { value: "EXAVITQu4vr4xnSDxMaL", label: "Sarah（温柔女声）" },
-      { value: "pNInz6obpgDQGcFmaJgB", label: "Adam（播客男声）" },
-      { value: "ErXwobaYiN019PkySvjV", label: "Antoni（叙事男声）" },
+      { value: "JBFqnCBsd6RMkjVDRZzb", label: "George" },
+      { value: "21m00Tcm4TlvDq8ikWAM", label: "Rachel" },
+      { value: "EXAVITQu4vr4xnSDxMaL", label: "Sarah" },
+      { value: "pNInz6obpgDQGcFmaJgB", label: "Adam" },
+      { value: "Xb7hH8MSUJpSbSDYk0k2", label: "Alice" },
     ],
-    description: "海外顶级多语种拟真语音合成，英文与中英混读表现力极强。",
+    description: "多语种拟真语音，英文表现突出。朗读时文字会发送到 ElevenLabs。",
     requiresKey: true,
     applyUrl: "https://elevenlabs.io/app/settings/api-keys",
   },
@@ -876,7 +882,7 @@ export const CLOUD_TTS_PRESETS: CloudTtsPreset[] = [
     label: "小米 MiMo 大模型 (mimo-v2.5-tts)",
     pillLabel: "小米 MiMo",
     protocol: "xiaomi-mimo",
-    baseUrl: "https://api.xiaomimimo.com/v1",
+    baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
     defaultModel: "mimo-v2.5-tts",
     models: [
       "mimo-v2.5-tts",
@@ -884,34 +890,37 @@ export const CLOUD_TTS_PRESETS: CloudTtsPreset[] = [
       "mimo-v2.5-tts-voiceclone",
     ],
     voices: [
-      { value: "冰糖", label: "冰糖（自然女声）" },
-      { value: "茉莉", label: "茉莉（温润播报）" },
-      { value: "Mia", label: "Mia（英文/双语）" },
-      { value: "Chloe", label: "Chloe（清亮叙事）" },
+      { value: "mimo_default", label: "默认" },
+      { value: "冰糖", label: "冰糖" },
+      { value: "茉莉", label: "茉莉" },
+      { value: "苏打", label: "苏打" },
+      { value: "白桦", label: "白桦" },
+      { value: "Mia", label: "Mia" },
+      { value: "Chloe", label: "Chloe" },
+      { value: "Milo", label: "Milo" },
+      { value: "Dean", label: "Dean" },
     ],
-    description: "小米 MiMo 语音大模型，支持自然语言风格指令、中英双语与高拟真播客语调。",
+    description: "自然播客语调，与 AI 模型共用 Key。朗读时文字会发送到 小米 MiMo。",
     requiresKey: true,
     applyUrl: "https://platform.xiaomimimo.com/",
   },
   {
     id: "deepseek-tts",
-    label: "DeepSeek / 自定义兼容语音网关",
-    pillLabel: "DeepSeek 兼容",
-    protocol: "openai-speech",
-    baseUrl: "https://api.siliconflow.cn/v1",
-    defaultModel: "FunAudioLLM/CosyVoice2-0.5B",
-    models: ["FunAudioLLM/CosyVoice2-0.5B", "tts-1", "tts-1-hd"],
+    label: "DeepSeek 语音合成",
+    pillLabel: "DeepSeek",
+    protocol: "deepseek",
+    baseUrl: "https://api.deepseek.com",
+    defaultModel: "",
+    models: [],
     voices: [
-      { value: "FunAudioLLM/CosyVoice2-0.5B:anna", label: "Anna（女声）" },
-      { value: "FunAudioLLM/CosyVoice2-0.5B:alex", label: "Alex（男声）" },
-      { value: "alloy", label: "Alloy" },
-      { value: "nova", label: "Nova" },
-      { value: "echo", label: "Echo" },
+      { value: "stella", label: "Stella (女声)" },
+      { value: "tide", label: "Tide (男声)" },
     ],
     description:
-      "DeepSeek 官方暂无原生 TTS 接口，本项默认指向 OpenAI 兼容 TTS 网关（如硅基流动 / OneAPI / 自建中转），可在「高级设置」自定义节点地址。",
+      "两种音色，中英文都能读，与 AI 模型共用 Key。朗读时文字会发送到 DeepSeek。",
     requiresKey: true,
-    applyUrl: "https://cloud.siliconflow.cn/account/ak",
+    hideModelField: true,
+    applyUrl: "https://platform.deepseek.com/api_keys",
   },
   {
     id: "edge-tts",
@@ -922,17 +931,73 @@ export const CLOUD_TTS_PRESETS: CloudTtsPreset[] = [
     defaultModel: "edge-neural",
     models: ["edge-neural"],
     voices: [
-      { value: "zh-CN-XiaoxiaoNeural", label: "晓晓（女声）" },
       { value: "zh-CN-YunxiNeural", label: "云希（男声）" },
-      { value: "zh-CN-XiaoyiNeural", label: "晓伊（女声）" },
-      { value: "zh-CN-YunjianNeural", label: "云健（男声）" },
-      { value: "zh-TW-HsiaoChenNeural", label: "晓臻（台湾女声）" },
-      { value: "zh-HK-HiuMaanNeural", label: "晓曼（粤语女声）" },
+      { value: "zh-CN-XiaoxiaoNeural", label: "晓晓（女声）" },
+      { value: "zh-CN-YunjianNeural", label: "云健（播音）" },
+      { value: "zh-CN-XiaoyiNeural", label: "晓伊（温和）" },
+      { value: "zh-CN-YunyangNeural", label: "云扬（新闻）" },
+      { value: "zh-TW-HsiaoChenNeural", label: "晓臻（台湾）" },
+      { value: "zh-HK-HiuMaanNeural", label: "晓曼（粤语）" },
+      { value: "en-US-AndrewMultilingualNeural", label: "Andrew" },
+      { value: "en-US-EmmaMultilingualNeural", label: "Emma" },
     ],
-    description: "微软 Edge 神经网络在线语音，免配置 API Key（优先调用本机 edge-tts，未安装时自动回退系统语音）。",
+    description: "无需 API Key，内置直连微软 Edge 神经网络语音，高峰期可能限流。朗读时文字会发送到 Edge 在线语音。",
     requiresKey: false,
+    hideModelField: true,
   },
 ];
+
+export function migrateLegacyCloudTtsSettings<
+  T extends Pick<
+    AppSettings,
+    "cloudTtsProvider" | "cloudTtsBaseUrl" | "cloudTtsModel" | "cloudTtsVoice"
+  >
+>(settings: T): T {
+  let nextBaseUrl = settings.cloudTtsBaseUrl;
+  let nextModel = settings.cloudTtsModel;
+  let nextVoice = settings.cloudTtsVoice;
+
+  if (settings.cloudTtsProvider === "deepseek-tts") {
+    if (
+      !nextBaseUrl ||
+      nextBaseUrl === "https://api.siliconflow.cn/v1"
+    ) {
+      nextBaseUrl = "https://api.deepseek.com";
+    }
+    if (nextModel === "FunAudioLLM/CosyVoice2-0.5B") {
+      nextModel = "";
+    }
+    if (
+      !nextVoice ||
+      nextVoice.startsWith("FunAudioLLM/") ||
+      ["alloy", "nova", "echo"].includes(nextVoice)
+    ) {
+      nextVoice = "stella";
+    }
+  } else if (settings.cloudTtsProvider === "minimax-tts") {
+    if (nextBaseUrl === "https://api.minimax.chat/v1/t2a_v2") {
+      nextBaseUrl = "https://api.minimaxi.com/v1";
+    }
+  } else if (settings.cloudTtsProvider === "xiaomi-mimo") {
+    if (nextBaseUrl === "https://api.xiaomimimo.com/v1") {
+      nextBaseUrl = "https://token-plan-cn.xiaomimimo.com/v1";
+    }
+  }
+
+  if (
+    nextBaseUrl === settings.cloudTtsBaseUrl &&
+    nextModel === settings.cloudTtsModel &&
+    nextVoice === settings.cloudTtsVoice
+  ) {
+    return settings;
+  }
+  return {
+    ...settings,
+    cloudTtsBaseUrl: nextBaseUrl,
+    cloudTtsModel: nextModel,
+    cloudTtsVoice: nextVoice,
+  };
+}
 
 export const LOCAL_TTS_MODEL_CATALOG: Omit<
   LocalTtsModel,

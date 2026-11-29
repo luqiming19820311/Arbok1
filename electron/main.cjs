@@ -907,6 +907,7 @@ ipcMain.handle("arbok:set-pip", (_event, enabled) => {
 });
 
 async function createWindow(url) {
+  const isMac = process.platform === "darwin";
   mainWindow = new BrowserWindow({
     width: 1380,
     height: 880,
@@ -915,11 +916,38 @@ async function createWindow(url) {
     title: "Arbok",
     backgroundColor: "#f7f6f3",
     show: false,
+    ...(isMac
+      ? {
+          titleBarStyle: "hiddenInset",
+          trafficLightPosition: { x: 14, y: 14 },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  mainWindow.webContents.on("context-menu", (_event, params) => {
+    const template = [];
+    if (params.isEditable) {
+      template.push(
+        { label: "撤销", role: "undo", enabled: Boolean(params.editFlags?.canUndo) },
+        { label: "重做", role: "redo", enabled: Boolean(params.editFlags?.canRedo) },
+        { type: "separator" },
+        { label: "剪切", role: "cut", enabled: Boolean(params.editFlags?.canCut) },
+        { label: "复制", role: "copy", enabled: Boolean(params.editFlags?.canCopy) },
+        { label: "粘贴", role: "paste", enabled: Boolean(params.editFlags?.canPaste) },
+        { type: "separator" },
+        { label: "全选", role: "selectAll", enabled: Boolean(params.editFlags?.canSelectAll) }
+      );
+    } else if (params.selectionText && params.selectionText.trim().length > 0) {
+      template.push({ label: "复制", role: "copy" });
+    }
+    if (template.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+      Menu.buildFromTemplate(template).popup({ window: mainWindow });
+    }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {

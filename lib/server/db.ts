@@ -21,6 +21,7 @@ import type {
 import {
   DEFAULT_APP_SETTINGS,
   migrateLegacyCloudAsrSettings,
+  migrateLegacyCloudTtsSettings,
 } from "@/lib/arbok/providers";
 
 let cachedDb: DatabaseSync | null = null;
@@ -709,23 +710,55 @@ export function insertEpisode(ep: Episode): Episode {
 export function upsertEpisodeByExternalId(ep: Episode): {
   episode: Episode;
   created: boolean;
+  updated: boolean;
 } {
   const existing = findEpisodeByExternalOrUrl(ep.externalId, ep.pageUrl);
   if (existing) {
+    const nextTitle = ep.title?.trim() || existing.title;
+    const nextChannel = ep.channel?.trim() || existing.channel;
+    const nextDesc = ep.description?.trim() || existing.description;
+    const nextCover = ep.coverUrl || existing.coverUrl;
+    const nextDate = ep.date && ep.date !== "近期" ? ep.date : existing.date;
+    const nextSubId = existing.subId ?? ep.subId ?? undefined;
+    const nextDuration = ep.durationSec > 0 ? ep.durationSec : existing.durationSec;
+    const nextPublishedAt = ep.publishedAt ?? existing.publishedAt;
+    const changed =
+      nextTitle !== existing.title ||
+      nextChannel !== existing.channel ||
+      nextDesc !== existing.description ||
+      nextCover !== existing.coverUrl ||
+      nextDate !== existing.date ||
+      (nextSubId ?? null) !== (existing.subId ?? null) ||
+      nextDuration !== existing.durationSec ||
+      nextPublishedAt !== existing.publishedAt ||
+      (ep.audioUrl && ep.audioUrl !== existing.audioUrl) ||
+      (ep.videoUrl && ep.videoUrl !== existing.videoUrl);
+
     updateEpisodeFields(existing.id, {
+      title: nextTitle,
+      channel: nextChannel,
+      description: nextDesc,
+      date: nextDate,
+      subId: nextSubId,
       audioUrl: ep.audioUrl ?? existing.audioUrl,
       videoUrl: ep.videoUrl ?? existing.videoUrl,
       streamExpiresAt: ep.streamExpiresAt ?? existing.streamExpiresAt,
-      durationSec: ep.durationSec > 0 ? ep.durationSec : existing.durationSec,
-      coverUrl: ep.coverUrl ?? existing.coverUrl,
-      publishedAt: ep.publishedAt ?? existing.publishedAt,
+      durationSec: nextDuration,
+      coverUrl: nextCover,
+      publishedAt: nextPublishedAt,
     });
+    let transcriptAdded = false;
     if (existing.transcript.length === 0 && ep.transcript.length > 0) {
       replaceEpisodeTranscript(existing.id, ep.transcript);
+      transcriptAdded = true;
     }
-    return { episode: getEpisodeById(existing.id) ?? existing, created: false };
+    return {
+      episode: getEpisodeById(existing.id) ?? existing,
+      created: false,
+      updated: Boolean(changed || transcriptAdded),
+    };
   }
-  return { episode: insertEpisode(ep), created: true };
+  return { episode: insertEpisode(ep), created: true, updated: false };
 }
 
 export function markEpisodesRead(episodeIds: string[], isRead = true): void {
@@ -743,6 +776,10 @@ export function markEpisodesRead(episodeIds: string[], isRead = true): void {
 export function updateEpisodeFields(
   episodeId: string,
   patch: {
+    title?: string;
+    channel?: string;
+    date?: string;
+    subId?: string | null;
     positionSec?: number;
     durationSec?: number;
     isOffline?: boolean;
@@ -760,6 +797,37 @@ export function updateEpisodeFields(
   }
 ): void {
   const db = getDb();
+  if (typeof patch.title === "string" && patch.title.trim()) {
+    db.prepare("UPDATE episodes SET title = ? WHERE id = ?").run(
+      patch.title.trim(),
+      episodeId
+    );
+  }
+  if (typeof patch.channel === "string" && patch.channel.trim()) {
+    db.prepare("UPDATE episodes SET channel = ? WHERE id = ?").run(
+      patch.channel.trim(),
+      episodeId
+    );
+  }
+  if (typeof patch.date === "string" && patch.date.trim()) {
+    db.prepare("UPDATE episodes SET date_label = ? WHERE id = ?").run(
+      patch.date.trim(),
+      episodeId
+    );
+  }
+  if (patch.subId !== undefined) {
+    const validSubId =
+      patch.subId &&
+      db.prepare("SELECT 1 FROM sources WHERE id = ? LIMIT 1").get(patch.subId)
+        ? patch.subId
+        : null;
+    if (validSubId || patch.subId === null) {
+      db.prepare("UPDATE episodes SET source_id = ? WHERE id = ?").run(
+        validSubId,
+        episodeId
+      );
+    }
+  }
   if (typeof patch.positionSec === "number") {
     db.prepare(
       "UPDATE episodes SET play_position_sec = ? WHERE id = ?"
@@ -1044,7 +1112,9 @@ export function getAppSettings(): AppSettings {
       // Ignore malformed legacy entries.
     }
   }
-  return migrateLegacyCloudAsrSettings(merged as unknown as AppSettings);
+  return migrateLegacyCloudTtsSettings(
+    migrateLegacyCloudAsrSettings(merged as unknown as AppSettings)
+  );
 }
 
 export function saveAppSettings(patch: Partial<AppSettings>): AppSettings {

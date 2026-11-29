@@ -61,6 +61,7 @@ import {
   getLlmPreset,
   isLocalAiProviderId,
   migrateLegacyCloudAsrSettings,
+  migrateLegacyCloudTtsSettings,
 } from "@/lib/arbok/providers";
 import {
   EMPTY_DATE_FILTER,
@@ -415,14 +416,16 @@ export function ArbokApp() {
         }
         if (Array.isArray(data.notes)) setNotes(data.notes);
         if (data.settings) {
-          const merged = migrateLegacyCloudAsrSettings({
-            ...DEFAULT_APP_SETTINGS,
-            ...data.settings,
-          });
+          const merged = migrateLegacyCloudTtsSettings(
+            migrateLegacyCloudAsrSettings({
+              ...DEFAULT_APP_SETTINGS,
+              ...data.settings,
+            })
+          );
           // Migrate legacy removed xiaomi-mimo-cn and old Qwen compatible-mode TTS URLs.
           if ((merged.cloudTtsProvider as string) === "xiaomi-mimo-cn") {
             merged.cloudTtsProvider = "xiaomi-mimo";
-            merged.cloudTtsBaseUrl = "https://api.xiaomimimo.com/v1";
+            merged.cloudTtsBaseUrl = "https://token-plan-cn.xiaomimimo.com/v1";
           }
           if (
             merged.cloudTtsProvider === "qwen-tts" &&
@@ -2928,6 +2931,8 @@ export function ArbokApp() {
       const data = (await res.json()) as {
         refreshedSources?: number;
         newEpisodes?: number;
+        updatedEpisodes?: number;
+        syncedSubtitles?: number;
         errors?: string[];
         subscriptions?: Subscription[];
         episodes?: Episode[];
@@ -2944,9 +2949,15 @@ export function ArbokApp() {
       } else if ((data.refreshedSources ?? 0) === 0) {
         toaster.info("当前频道为示例源，添加真实链接后可同步最新内容");
       } else {
-        toaster.success(
-          `「${targetSub.name}」已更新，新增 ${data.newEpisodes ?? 0} 期单集`
-        );
+        const parts: string[] = [];
+        parts.push(`新增 ${data.newEpisodes ?? 0} 期`);
+        if ((data.updatedEpisodes ?? 0) > 0) {
+          parts.push(`更新 ${data.updatedEpisodes} 期内容`);
+        }
+        if ((data.syncedSubtitles ?? 0) > 0) {
+          parts.push(`同步 ${data.syncedSubtitles} 条官方字幕`);
+        }
+        toaster.success(`「${targetSub.name}」已更新：${parts.join("，")}`);
       }
     } catch (err) {
       toaster.error(err instanceof Error ? err.message : "检查更新失败");
@@ -4279,21 +4290,18 @@ export function ArbokApp() {
             aria-label="主导航栏"
             className="flex w-[232px] shrink-0 flex-col border-r border-[var(--ui-border)] bg-[var(--arbok-sidebar)] backdrop-blur-xl"
           >
-            <div className="flex h-12 shrink-0 items-center justify-between px-3.5">
-              <div className="flex items-center gap-3">
-                <div className="flex items-center gap-1.5" aria-hidden="true">
-                  <span className="size-2.5 rounded-full bg-[#ff5f57]" />
-                  <span className="size-2.5 rounded-full bg-[#febc2e]" />
-                  <span className="size-2.5 rounded-full bg-[#28c840]" />
-                </div>
-                <div className="flex items-center gap-1.5 text-sm font-semibold tracking-tight">
-                  <ArbokLogo />
-                  <span>Arbok</span>
-                </div>
+            <div
+              className="arbok-drag-region h-9 shrink-0"
+              aria-hidden="true"
+            />
+            <div className="arbok-drag-region flex h-10 shrink-0 items-center justify-between px-3.5 pb-1.5">
+              <div className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-[var(--ui-foreground)]">
+                <ArbokLogo size={24} />
+                <span>Arbok</span>
               </div>
               <Button
                 aria-label="折叠侧边栏"
-                className="size-7 border-transparent bg-transparent"
+                className="arbok-no-drag size-7 border-transparent bg-transparent"
                 onClick={() => setSidebarCollapsed(true)}
               >
                 <PanelLeftIcon className="size-4" aria-hidden="true" />
@@ -4849,7 +4857,11 @@ export function ArbokApp() {
             />
           ) : (
             <>
-              <header className="flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--ui-border)] bg-[var(--arbok-surface)]/80 px-6 py-2 backdrop-blur-md">
+              <header
+                className={`arbok-drag-region flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--ui-border)] bg-[var(--arbok-surface)]/80 py-2 pr-6 backdrop-blur-md ${
+                  sidebarCollapsed ? "pl-20" : "pl-6"
+                }`}
+              >
                 <div className="flex min-w-0 items-center gap-3">
                   {sidebarCollapsed && (
                     <Button

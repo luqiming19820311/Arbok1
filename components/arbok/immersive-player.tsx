@@ -916,7 +916,11 @@ export function ImmersivePlayer({
         minSize={30}
         className="flex h-full flex-col bg-[var(--ui-background)]"
       >
-        <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] px-4">
+        <div
+          className={`arbok-drag-region flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] pr-4 ${
+            sidebarCollapsed ? "pl-20" : "pl-4"
+          }`}
+        >
           <div className="flex items-center gap-1.5">
             {sidebarCollapsed && (
               <Button
@@ -1886,7 +1890,7 @@ export function ImmersivePlayer({
           }}
           className="flex h-full min-h-0 flex-1 flex-col"
         >
-          <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] px-4">
+          <div className="arbok-drag-region flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] px-4">
             <TabsList aria-label="单集阅读工作台" className="border-b-0">
               <TabsTab value="subtitles">字幕</TabsTab>
               <TabsTab value="guide">AI 导读</TabsTab>

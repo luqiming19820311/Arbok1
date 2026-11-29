@@ -14,6 +14,7 @@ import {
 } from "@/lib/arbok/providers";
 import { runIsolatedSubprocess } from "./asr";
 import { getAppSettings } from "./db";
+import { synthesizeWithEdgeNativeWs } from "./edge-tts";
 import { resolveBinary } from "./env";
 import { getSecret } from "./keychain";
 import { proxyFetch } from "./proxy";
@@ -124,8 +125,9 @@ function resolveCloudTtsApiKey(
   if (provider === "qwen-tts") return getSecret("llm:qwen");
   if (provider === "siliconflow-tts") return getSecret("llm:siliconflow");
   if (provider === "openai-tts") return getSecret("llm:openai");
+  if (provider === "xiaomi-mimo") return getSecret("llm:xiaomi-mimo");
   if (provider === "deepseek-tts") {
-    return getSecret("llm:siliconflow") ?? getSecret("llm:deepseek");
+    return getSecret("llm:deepseek") ?? getSecret("asr:deepseek-asr");
   }
   return null;
 }
@@ -193,47 +195,85 @@ async function callDoubaoTts(params: {
     ? cleanedUrl.replace(/\/audio\/speech$/, "")
     : cleanedUrl;
   const creds = parseDoubaoCredentials(params.apiKey);
-  const resourceId = params.model.includes("1.")
-    ? "seed-tts-1.0"
-    : "seed-tts-2.0";
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    "X-Api-Resource-Id": resourceId,
-    "X-Api-Request-Id": crypto.randomUUID(),
-  };
-  if (creds.appId && creds.accessToken) {
-    headers["X-Api-App-Id"] = creds.appId;
-    headers["X-Api-Access-Key"] = creds.accessToken;
-  } else {
-    headers["x-api-key"] = creds.apiKey ?? params.apiKey;
-    headers.Authorization = `Bearer ${creds.apiKey ?? params.apiKey}`;
-  }
+  const rawModel = (params.model || "seed-tts-2.0").trim();
+  const primaryResourceId = rawModel.startsWith("volc.")
+    ? rawModel
+    : rawModel.includes("1.")
+      ? "seed-tts-1.0"
+      : "seed-tts-2.0";
+  const candidateResourceIds = Array.from(
+    new Set(
+      rawModel.includes("1.")
+        ? [primaryResourceId, "volc.service_type.10029", "seed-tts-2.0"]
+        : [primaryResourceId, "volc.service_type.10029", "seed-tts-1.0"]
+    )
+  );
 
   const speechRate = Math.max(
     -50,
     Math.min(100, Math.round((params.speed - 1) * 100))
   );
-  const res = await params.fetchImpl(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      user: { uid: "arbok-user" },
-      req_params: {
-        text: params.text,
-        speaker: params.voice || "zh_female_vv_uranus_bigtts",
-        audio_params: {
-          format: "mp3",
-          sample_rate: 24000,
-          speech_rate: speechRate,
-        },
-      },
-    }),
-  });
+  const reqParams: Record<string, unknown> = {
+    text: params.text,
+    speaker: params.voice || "zh_female_vv_uranus_bigtts",
+    audio_params: {
+      format: "mp3",
+      sample_rate: 24000,
+      speech_rate: speechRate,
+    },
+  };
+  if (rawModel === "seed-tts-1.1") {
+    reqParams.model = "seed-tts-1.1";
+  }
 
-  if (!res.ok) {
-    const errText = (await res.text()).slice(0, 260);
+  let lastStatus = 0;
+  let lastErrText = "";
+  let res: Response | null = null;
+
+  for (let i = 0; i < candidateResourceIds.length; i++) {
+    const resourceId = candidateResourceIds[i];
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "X-Api-Resource-Id": resourceId,
+      "X-Api-Request-Id": crypto.randomUUID(),
+    };
+    if (creds.appId && creds.accessToken) {
+      headers["X-Api-App-Id"] = creds.appId;
+      headers["X-Api-Access-Key"] = creds.accessToken;
+    } else {
+      // Volcengine OpenSpeech V3 uses X-Api-Key (do NOT attach Authorization: Bearer which causes auth conflicts).
+      headers["X-Api-Key"] = creds.apiKey ?? params.apiKey;
+    }
+
+    const attempt = await params.fetchImpl(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        user: { uid: "arbok-user" },
+        req_params: reqParams,
+      }),
+    });
+
+    if (attempt.ok) {
+      res = attempt;
+      break;
+    }
+
+    lastStatus = attempt.status;
+    lastErrText = (await attempt.text()).slice(0, 260);
+    const shouldRetryResource =
+      i < candidateResourceIds.length - 1 &&
+      (attempt.status === 403 ||
+        attempt.status === 400 ||
+        /45000030|55000000|resource not granted|mismatched/i.test(lastErrText));
+    if (!shouldRetryResource) {
+      break;
+    }
+  }
+
+  if (!res) {
     throw new Error(
-      `豆包语音 TTS 请求失败 (${res.status})：${errText}（提示：火山引擎 V3 需填写有效 API Key 或「AppID:AccessToken」格式凭证）`
+      `豆包语音 TTS 请求失败 (${lastStatus})：${lastErrText}（提示：请确认火山引擎控制台已开通「语音合成大模型 2.0」并绑定当前 API Key，或改用「AppID:AccessToken」格式凭证）`
     );
   }
 
@@ -399,7 +439,8 @@ async function callMiniMaxTts(params: {
   apiKey: string;
   fetchImpl: typeof fetch;
 }): Promise<SynthesizeSpeechOutput> {
-  const endpoint = params.baseUrl.replace(/\/+$/, "");
+  const cleaned = params.baseUrl.replace(/\/+$/, "");
+  const endpoint = /\/t2a_v2$/i.test(cleaned) ? cleaned : `${cleaned}/t2a_v2`;
   const res = await params.fetchImpl(endpoint, {
     method: "POST",
     headers: {
@@ -407,11 +448,11 @@ async function callMiniMaxTts(params: {
       Authorization: `Bearer ${params.apiKey}`,
     },
     body: JSON.stringify({
-      model: params.model || "speech-02-turbo",
+      model: params.model || "speech-02-hd",
       text: params.text,
       stream: false,
       voice_setting: {
-        voice_id: params.voice || "female-shaonv",
+        voice_id: params.voice || "male-qn-qingse",
         speed: params.speed,
         vol: 1,
         pitch: 0,
@@ -523,6 +564,66 @@ async function callFishAudioTts(params: {
   };
 }
 
+async function callDeepSeekTts(params: {
+  baseUrl: string;
+  model: string;
+  voice: string;
+  speed: number;
+  text: string;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+}): Promise<SynthesizeSpeechOutput> {
+  const cleaned = params.baseUrl.replace(/\/+$/, "");
+  if (!/^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(cleaned)) {
+    return callOpenAiSpeechTts({
+      provider: "deepseek-tts",
+      label: "DeepSeek TTS",
+      baseUrl: cleaned,
+      model: params.model || "tts-1",
+      voice: params.voice || "stella",
+      speed: params.speed,
+      text: params.text,
+      apiKey: params.apiKey,
+      fetchImpl: params.fetchImpl,
+    });
+  }
+
+  const endpoint = /\/tools\/tts$/i.test(cleaned)
+    ? cleaned
+    : /\/v\d+$/i.test(cleaned)
+      ? `${cleaned}/tools/tts`
+      : `${cleaned}/v1/tools/tts`;
+  const voiceId = (params.voice || "stella").toLowerCase().includes("tide")
+    ? "tide"
+    : params.voice?.trim() || "stella";
+
+  const res = await params.fetchImpl(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    body: JSON.stringify({
+      text: params.text,
+      voice_id: voiceId,
+      format: "wav",
+      filter_markdown: true,
+    }),
+  });
+
+  if (!res.ok) {
+    const errBody = (await res.text()).slice(0, 260);
+    throw new Error(`DeepSeek TTS 请求失败 (${res.status})：${errBody}`);
+  }
+
+  return {
+    audioBuffer: Buffer.from(await res.arrayBuffer()),
+    contentType: res.headers.get("content-type") || "audio/wav",
+    engine: "cloud",
+    model: "deepseek-tts",
+  };
+}
+
 async function callOpenAiSpeechTts(params: {
   provider: CloudTtsProviderId;
   label: string;
@@ -534,13 +635,16 @@ async function callOpenAiSpeechTts(params: {
   apiKey: string;
   fetchImpl: typeof fetch;
 }): Promise<SynthesizeSpeechOutput> {
+  let effectiveVoice = params.voice;
   if (
-    params.provider === "deepseek-tts" &&
-    /^https?:\/\/api\.deepseek\.com(?:\/|$)/i.test(params.baseUrl)
+    params.provider === "siliconflow-tts" &&
+    params.model &&
+    effectiveVoice.includes(":")
   ) {
-    throw new Error(
-      "DeepSeek 官方接口暂未开放原生语音合成（/audio/speech）。请在「高级设置 → 接口地址」中填写 OpenAI 兼容语音网关（例如硅基流动 https://api.siliconflow.cn/v1），或切换豆包 / 通义千问 / 硅基流动 / MiniMax / Edge 在线语音。"
-    );
+    const [prefix, shortName] = effectiveVoice.split(":");
+    if (prefix !== params.model && shortName) {
+      effectiveVoice = `${params.model}:${shortName}`;
+    }
   }
 
   const endpoint = resolveSpeechEndpoint(params.baseUrl);
@@ -553,7 +657,7 @@ async function callOpenAiSpeechTts(params: {
     body: JSON.stringify({
       model: params.model,
       input: params.text,
-      voice: params.voice,
+      voice: effectiveVoice,
       speed: params.speed,
       response_format: "mp3",
     }),
@@ -877,9 +981,24 @@ export async function synthesizeSpeech(
   }
 
   if (provider === "edge-tts" && !input.fetchImpl) {
+    const edgeVoice = input.voice ?? settings.cloudTtsVoice ?? "zh-CN-YunxiNeural";
+    const nativeEdgeBuf = await synthesizeWithEdgeNativeWs({
+      text,
+      voice: edgeVoice,
+      speed,
+    }).catch(() => null);
+    if (nativeEdgeBuf && nativeEdgeBuf.length > 256) {
+      return {
+        audioBuffer: nativeEdgeBuf,
+        contentType: "audio/mpeg",
+        engine: "cloud",
+        model: "edge-neural",
+      };
+    }
+
     const edgeAudio = synthesizeWithEdgeCli({
       text,
-      voice: input.voice ?? settings.cloudTtsVoice ?? "zh-CN-XiaoxiaoNeural",
+      voice: edgeVoice,
       speed,
     });
     if (edgeAudio) return edgeAudio;
@@ -919,6 +1038,18 @@ export async function synthesizeSpeech(
 
   if (preset.protocol === "doubao") {
     return callDoubaoTts({
+      baseUrl,
+      model,
+      voice,
+      speed,
+      text,
+      apiKey: apiKey!,
+      fetchImpl: doFetch,
+    });
+  }
+
+  if (preset.protocol === "deepseek") {
+    return callDeepSeekTts({
       baseUrl,
       model,
       voice,
@@ -986,4 +1117,157 @@ export async function synthesizeSpeech(
     apiKey: apiKey!,
     fetchImpl: doFetch,
   });
+}
+
+export interface DiscoveredTtsModelsResult {
+  provider: CloudTtsProviderId;
+  models: string[];
+  source: "remote" | "preset";
+  message: string;
+}
+
+const TTS_MODEL_ID_RE =
+  /(?:tts|speech|audio|voice|cosyvoice|moss-tts|fish-speech|mimo.*tts|step-tts|eleven_|seed-tts|qwen.*tts)/i;
+
+export async function discoverCloudTtsModels(input: {
+  provider: CloudTtsProviderId;
+  baseUrl?: string;
+  apiKey?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<DiscoveredTtsModelsResult> {
+  const preset = getCloudTtsPreset(input.provider);
+  const provider = preset.id;
+  const doFetch = input.fetchImpl ?? proxyFetch;
+  const apiKey = resolveCloudTtsApiKey(provider, input.apiKey);
+  const baseUrl = (input.baseUrl?.trim() || preset.baseUrl).replace(/\/+$/, "");
+  const fallbackModels = [...preset.models];
+
+  if (preset.requiresKey === false || preset.hideModelField) {
+    return {
+      provider,
+      models: fallbackModels,
+      source: "preset",
+      message:
+        fallbackModels.length > 0
+          ? `已列出 ${preset.pillLabel} 内置模型（${fallbackModels.length} 个）`
+          : `${preset.pillLabel} 无需手动选择模型`,
+    };
+  }
+
+  const mergeModels = (remoteList: string[]): string[] => {
+    const out: string[] = [];
+    for (const id of [...remoteList, ...fallbackModels]) {
+      const cleaned = id.trim();
+      if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+    }
+    return out;
+  };
+
+  if (!apiKey) {
+    return {
+      provider,
+      models: fallbackModels,
+      source: "preset",
+      message: `未配置 API Key，已列出 ${preset.pillLabel} 推荐模型（${fallbackModels.length} 个）`,
+    };
+  }
+
+  try {
+    // 1. ElevenLabs: GET /v1/models with xi-api-key
+    if (provider === "elevenlabs-tts") {
+      const res = await doFetch(`${baseUrl}/models`, {
+        headers: { "xi-api-key": apiKey, Accept: "application/json" },
+      });
+      if (res.ok) {
+        const items = (await res.json()) as Array<{
+          model_id?: string;
+          can_do_text_to_speech?: boolean;
+        }>;
+        const found = (Array.isArray(items) ? items : [])
+          .filter((m) => m.model_id && m.can_do_text_to_speech !== false)
+          .map((m) => m.model_id!);
+        if (found.length > 0) {
+          const models = mergeModels(found);
+          return {
+            provider,
+            models,
+            source: "remote",
+            message: `已从 ElevenLabs 自动识别 ${found.length} 个可用 TTS 模型`,
+          };
+        }
+      }
+    }
+
+    // 2. Fish Audio: probe /model endpoint (validates key) + official engine versions
+    if (provider === "fish-audio-tts") {
+      const apiOrigin = baseUrl.replace(/\/v\d+$/, "");
+      const probe = await doFetch(`${apiOrigin}/model?self=true&page_size=10`, {
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+      }).catch(() => null);
+      const engineModels = ["s1", "speech-1.6", "speech-1.5"];
+      const models = mergeModels(engineModels);
+      return {
+        provider,
+        models,
+        source: probe?.ok ? "remote" : "preset",
+        message: probe?.ok
+          ? `已自动识别 Fish Audio 可用模型（${models.length} 个）`
+          : `已列出 Fish Audio 官方支持模型（${models.length} 个）`,
+      };
+    }
+
+    // 3. OpenAI-compatible /models discovery (OpenAI, SiliconFlow, StepFun, Xiaomi MiMo, Qwen, MiniMax)
+    if (
+      provider === "openai-tts" ||
+      provider === "siliconflow-tts" ||
+      provider === "stepfun-tts" ||
+      provider === "xiaomi-mimo" ||
+      provider === "qwen-tts" ||
+      provider === "minimax-tts"
+    ) {
+      const modelsUrl =
+        provider === "qwen-tts" && baseUrl.includes("dashscope.aliyuncs.com")
+          ? "https://dashscope.aliyuncs.com/compatible-mode/v1/models"
+          : /\/v\d+$/i.test(baseUrl)
+            ? `${baseUrl}/models`
+            : `${baseUrl}/v1/models`;
+      const res = await doFetch(modelsUrl, {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json",
+        },
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          data?: Array<{ id?: string; sub_type?: string }>;
+        };
+        const list = Array.isArray(json.data) ? json.data : [];
+        const matched = list
+          .filter(
+            (m) =>
+              m.id &&
+              (m.sub_type === "text-to-speech" || TTS_MODEL_ID_RE.test(m.id))
+          )
+          .map((m) => m.id!);
+        if (matched.length > 0) {
+          const models = mergeModels(matched);
+          return {
+            provider,
+            models,
+            source: "remote",
+            message: `已自动识别 ${matched.length} 个 ${preset.pillLabel} 语音模型`,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall back gracefully to verified preset catalog.
+  }
+
+  return {
+    provider,
+    models: fallbackModels,
+    source: "preset",
+    message: `已列出 ${preset.pillLabel} 推荐模型（${fallbackModels.length} 个）`,
+  };
 }

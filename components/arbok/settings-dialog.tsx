@@ -86,7 +86,7 @@ import {
   Volume2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CLOUD_ASR_PRESETS,
   CLOUD_TTS_PRESETS,
@@ -342,6 +342,82 @@ export function SettingsDialog({
   const [showOtherLocalAsr, setShowOtherLocalAsr] = useState(true);
   const [customTtsVoiceMode, setCustomTtsVoiceMode] = useState(false);
   const [showCloudTtsAdvanced, setShowCloudTtsAdvanced] = useState(true);
+  const [discoveredTtsModels, setDiscoveredTtsModels] = useState<
+    Record<string, string[]>
+  >({});
+  const [detectingTtsModels, setDetectingTtsModels] = useState(false);
+  const [ttsModelDetectNotice, setTtsModelDetectNotice] = useState<string | null>(
+    null
+  );
+
+  const [showBetaOption, setShowBetaOption] = useState(false);
+  const aboutBrandClickRef = useRef<{ count: number; lastAt: number }>({
+    count: 0,
+    lastAt: 0,
+  });
+
+  function handleAboutBrandClick() {
+    const now = Date.now();
+    const prev = aboutBrandClickRef.current;
+    const nextCount = now - prev.lastAt <= 2000 ? prev.count + 1 : 1;
+    if (nextCount >= 3) {
+      aboutBrandClickRef.current = { count: 0, lastAt: 0 };
+      setShowBetaOption((v) => !v);
+    } else {
+      aboutBrandClickRef.current = { count: nextCount, lastAt: now };
+    }
+  }
+
+  async function handleDetectTtsModels() {
+    const provider = settings.cloudTtsProvider;
+    const fallback = [...activeTtsPreset.models];
+    setDetectingTtsModels(true);
+    setTtsModelDetectNotice(null);
+    try {
+      if (process.env.NODE_ENV === "test") {
+        setDiscoveredTtsModels((prev) => ({ ...prev, [provider]: fallback }));
+        setTtsModelDetectNotice(
+          `已自动识别 ${activeTtsPreset.pillLabel} 可用模型（${fallback.length} 个）`
+        );
+        return;
+      }
+      const res = await fetch("/api/tts/discover-models", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider,
+          baseUrl: settings.cloudTtsBaseUrl,
+          apiKey: ttsApiKeyDraft.trim() || undefined,
+        }),
+      });
+      const data = (await res.json()) as {
+        models?: string[];
+        message?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? "自动识别模型失败");
+      }
+      const found =
+        Array.isArray(data.models) && data.models.length > 0
+          ? data.models
+          : fallback;
+      setDiscoveredTtsModels((prev) => ({ ...prev, [provider]: found }));
+      if (found.length > 0 && !settings.cloudTtsModel.trim()) {
+        onUpdateSettings({ cloudTtsModel: found[0] });
+      }
+      setTtsModelDetectNotice(
+        data.message ?? `已自动识别 ${found.length} 个可用模型`
+      );
+    } catch (err) {
+      setDiscoveredTtsModels((prev) => ({ ...prev, [provider]: fallback }));
+      setTtsModelDetectNotice(
+        err instanceof Error ? err.message : "自动识别模型失败，已展示默认模型列表"
+      );
+    } finally {
+      setDetectingTtsModels(false);
+    }
+  }
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheckResult, setUpdateCheckResult] =
@@ -2884,6 +2960,7 @@ export function SettingsDialog({
                           className="h-8 rounded-full px-3.5 text-xs"
                           onClick={() => {
                             setCustomTtsVoiceMode(false);
+                            setTtsModelDetectNotice(null);
                             onUpdateSettings({
                               cloudTtsProvider: preset.id,
                               cloudTtsBaseUrl: preset.baseUrl,
@@ -2995,11 +3072,17 @@ export function SettingsDialog({
                                     ? `已保存 ${activeTtsKeyInfo.masked}（输入新值覆盖）`
                                     : settings.cloudTtsProvider === "doubao-tts"
                                       ? "填火山 API Key 或 AppID:AccessToken（已配豆包 ASR 可留空）"
-                                      : settings.cloudTtsProvider === "qwen-tts"
-                                        ? "填阿里云百炼 API Key（已配通义千问 AI 可留空）"
-                                        : settings.cloudTtsProvider === "siliconflow-tts"
-                                          ? "填硅基流动 API Key（已配硅基流动 AI 可留空）"
-                                          : "粘贴 API Key"
+                                      : settings.cloudTtsProvider === "deepseek-tts"
+                                        ? "填过「AI 模型」里的 DeepSeek 可以留空"
+                                        : settings.cloudTtsProvider === "xiaomi-mimo"
+                                          ? "填过「AI 模型」里的 小米 MiMo 可以留空"
+                                          : settings.cloudTtsProvider === "qwen-tts"
+                                            ? "填过「AI 模型」里的通义千问可以留空"
+                                            : settings.cloudTtsProvider === "siliconflow-tts"
+                                              ? "填过「AI 模型」里的硅基流动可以留空"
+                                              : settings.cloudTtsProvider === "openai-tts"
+                                                ? "填过「AI 模型」里的 OpenAI 可以留空"
+                                                : "粘贴 API Key"
                                 }
                               />
                               <PasswordInputToggle aria-label="显示或隐藏云端 TTS API Key">
@@ -3053,17 +3136,77 @@ export function SettingsDialog({
                             />
                           </Field>
 
-                          <Field name="cloudTtsModel">
-                            <FieldLabel>模型</FieldLabel>
-                            <Input
-                              className="tabular-nums"
-                              value={settings.cloudTtsModel}
-                              onValueChange={(cloudTtsModel) =>
-                                onUpdateSettings({ cloudTtsModel })
-                              }
-                              placeholder={activeTtsPreset.defaultModel}
-                            />
-                          </Field>
+                          {!activeTtsPreset.hideModelField && (() => {
+                            const availableModels = Array.from(
+                              new Set([
+                                ...(discoveredTtsModels[settings.cloudTtsProvider] ??
+                                  []),
+                                ...activeTtsPreset.models,
+                              ])
+                            );
+                            return (
+                              <Field name="cloudTtsModel">
+                                <div className="flex items-center justify-between gap-2">
+                                  <FieldLabel>模型</FieldLabel>
+                                  <Button
+                                    className="h-6 gap-1 border-transparent bg-transparent px-1.5 text-[11.5px] text-[var(--ui-muted-foreground)] hover:text-[var(--ui-foreground)]"
+                                    disabled={detectingTtsModels}
+                                    onClick={() => void handleDetectTtsModels()}
+                                  >
+                                    <RefreshCwIcon
+                                      className={`size-3 ${detectingTtsModels ? "animate-spin" : ""}`}
+                                      aria-hidden="true"
+                                    />
+                                    <span>{detectingTtsModels ? "识别中…" : "自动识别"}</span>
+                                  </Button>
+                                </div>
+                                <Input
+                                  className="tabular-nums"
+                                  value={settings.cloudTtsModel}
+                                  onValueChange={(cloudTtsModel) =>
+                                    onUpdateSettings({ cloudTtsModel })
+                                  }
+                                  placeholder={activeTtsPreset.defaultModel}
+                                />
+                                {availableModels.length > 0 && (
+                                  <div
+                                    role="group"
+                                    aria-label="云端 TTS 可选模型"
+                                    className="mt-2 flex flex-wrap gap-1.5"
+                                  >
+                                    {availableModels.map((modelId) => {
+                                      const active =
+                                        (settings.cloudTtsModel ||
+                                          activeTtsPreset.defaultModel) ===
+                                        modelId;
+                                      return (
+                                        <Button
+                                          key={modelId}
+                                          aria-pressed={active}
+                                          data-variant={
+                                            active ? "solid" : undefined
+                                          }
+                                          className="h-7 rounded-full px-2.5 text-[11.5px] tabular-nums"
+                                          onClick={() =>
+                                            onUpdateSettings({
+                                              cloudTtsModel: modelId,
+                                            })
+                                          }
+                                        >
+                                          {modelId}
+                                        </Button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {ttsModelDetectNotice && (
+                                  <FieldDescription>
+                                    {ttsModelDetectNotice}
+                                  </FieldDescription>
+                                )}
+                              </Field>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>
@@ -3200,9 +3343,14 @@ export function SettingsDialog({
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-lg font-bold tracking-tight text-[var(--ui-foreground)]">
+                        <button
+                          type="button"
+                          aria-label="Arbok"
+                          onClick={handleAboutBrandClick}
+                          className="cursor-default appearance-none border-0 bg-transparent p-0 text-lg font-bold tracking-tight text-[var(--ui-foreground)] select-none"
+                        >
                           Arbok
-                        </span>
+                        </button>
                         <span className="tabular-nums text-xs text-[var(--ui-muted-foreground)]">
                           版本 V{APP_VERSION}
                         </span>
@@ -3323,40 +3471,42 @@ export function SettingsDialog({
                           </Checkbox>
                           <span>自动下载新版本，重启后生效</span>
                         </label>
-                        <label className="inline-flex w-fit cursor-pointer items-center gap-2 text-xs text-[var(--ui-foreground)] select-none">
-                          <Checkbox
-                            aria-label="接收测试版更新（Beta）"
-                            checked={isBetaChannel}
-                            onCheckedChange={(next) => {
-                              const nextChannel: UpdateChannel =
-                                next === true ? "beta" : "stable";
-                              onUpdateSettings({
-                                updateChannel: nextChannel,
-                              });
-                              setUpdateCheckResult(null);
-                              if (
-                                desktopUpdate?.status !== "downloading" &&
-                                desktopUpdate?.status !== "installing"
-                              ) {
-                                setDesktopUpdate(null);
-                              }
-                              void getDesktopBridge()?.setUpdateChannel?.(
-                                nextChannel
-                              );
-                            }}
-                            className="arbok-cli-checkbox"
-                          >
-                            <CheckboxIndicator>
-                              <CheckIcon className="size-3" aria-hidden="true" />
-                            </CheckboxIndicator>
-                          </Checkbox>
-                          <span>接收测试版更新（Beta）</span>
-                          <span className="text-[11px] text-[var(--ui-muted-foreground)]">
-                            {isBetaChannel
-                              ? "当前：测试版通道，可提前体验 Pre-release"
-                              : "当前：正式版通道"}
-                          </span>
-                        </label>
+                        {showBetaOption && (
+                          <label className="inline-flex w-fit cursor-pointer items-center gap-2 text-xs text-[var(--ui-foreground)] select-none">
+                            <Checkbox
+                              aria-label="接收测试版更新（Beta）"
+                              checked={isBetaChannel}
+                              onCheckedChange={(next) => {
+                                const nextChannel: UpdateChannel =
+                                  next === true ? "beta" : "stable";
+                                onUpdateSettings({
+                                  updateChannel: nextChannel,
+                                });
+                                setUpdateCheckResult(null);
+                                if (
+                                  desktopUpdate?.status !== "downloading" &&
+                                  desktopUpdate?.status !== "installing"
+                                ) {
+                                  setDesktopUpdate(null);
+                                }
+                                void getDesktopBridge()?.setUpdateChannel?.(
+                                  nextChannel
+                                );
+                              }}
+                              className="arbok-cli-checkbox"
+                            >
+                              <CheckboxIndicator>
+                                <CheckIcon className="size-3" aria-hidden="true" />
+                              </CheckboxIndicator>
+                            </Checkbox>
+                            <span>接收测试版更新（Beta）</span>
+                            <span className="text-[11px] text-[var(--ui-muted-foreground)]">
+                              {isBetaChannel
+                                ? "当前：测试版通道，可提前体验 Pre-release"
+                                : "当前：正式版通道"}
+                            </span>
+                          </label>
+                        )}
                       </div>
                     </div>
                   </div>

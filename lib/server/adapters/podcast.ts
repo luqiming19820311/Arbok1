@@ -593,8 +593,18 @@ export async function parseRssFeed(
 
 export async function parseXiaoyuzhouUrl(
   url: string,
-  fetchImpl: typeof fetch = proxyFetch
+  optionsOrFetch:
+    | typeof fetch
+    | { fetchImpl?: typeof fetch; limit?: number } = proxyFetch
 ): Promise<{ subscription?: Subscription; episodes: Episode[] }> {
+  const fetchImpl =
+    typeof optionsOrFetch === "function"
+      ? optionsOrFetch
+      : optionsOrFetch?.fetchImpl ?? proxyFetch;
+  const limit =
+    typeof optionsOrFetch === "function"
+      ? 15
+      : optionsOrFetch?.limit ?? 15;
   const res = await fetchImpl(url, {
     headers: {
       "User-Agent": USER_AGENT,
@@ -735,7 +745,7 @@ export async function parseXiaoyuzhouUrl(
     };
 
     const episodes: Episode[] = [];
-    for (const item of podcast.episodes.slice(0, 15)) {
+    for (const item of podcast.episodes.slice(0, limit)) {
       const audioUrl = item.enclosure?.url ?? item.media?.source?.url;
       if (!audioUrl || !item.title) continue;
       const pubMs = item.pubDate ? Date.parse(item.pubDate) : Number.NaN;

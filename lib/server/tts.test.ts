@@ -14,8 +14,13 @@ import {
   evaluateTtsSync,
 } from "@/lib/arbok/tts-sync";
 import { closeDbForTests, saveAppSettings } from "./db";
+import { generateSecMsGecV2 } from "./edge-tts";
 import { getKeychainStatus, resetMemoryKeychain, setSecret } from "./keychain";
-import { listLocalTtsModels, synthesizeSpeech } from "./tts";
+import {
+  discoverCloudTtsModels,
+  listLocalTtsModels,
+  synthesizeSpeech,
+} from "./tts";
 
 let tmpDir = "";
 
@@ -77,7 +82,7 @@ test("Xiaomi MiMo cloud TTS sends chat/completions audio payload and decodes bas
     fetchImpl: mockFetch,
   });
 
-  expect(seenUrl).toBe("https://api.xiaomimimo.com/v1/chat/completions");
+  expect(seenUrl).toBe("https://token-plan-cn.xiaomimimo.com/v1/chat/completions");
   expect(seenBody.model).toBe("mimo-v2.5-tts");
   expect(seenBody.audio).toEqual({ format: "wav", voice: "冰糖" });
   expect(res.contentType).toBe("audio/wav");
@@ -252,16 +257,65 @@ test("Cloud TTS removes xiaomi-mimo-cn, adds new providers, expands local models
   expect(seenQwenUrls[0]).toContain("multimodal-generation/generation");
   expect(qwenRes.audioBuffer.toString("ascii")).toBe("RIFFqwenwav");
 
-  // DeepSeek official endpoint explains lack of native TTS clearly; compatible gateway succeeds
+  // Doubao V3 single API key sends X-Api-Key (no Bearer) and retries resource ID on 45000030
+  setSecret("tts:doubao-tts", "52bb1234-volc-single-key");
+  const seenResourceIds: string[] = [];
+  let seenAuthHeader: string | null = null;
+  const doubaoFallbackRes = await synthesizeSpeech({
+    text: "豆包单密钥自动回退测试",
+    engine: "cloud",
+    provider: "doubao-tts",
+    model: "seed-tts-2.0",
+    voice: "zh_male_shenyeboke_uranus_bigtts",
+    fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      seenResourceIds.push(h.get("X-Api-Resource-Id") ?? "");
+      seenAuthHeader = h.get("Authorization");
+      if (seenResourceIds.length === 1) {
+        return new Response(
+          JSON.stringify({
+            code: 45000030,
+            message: "[resource_id=volc.seedtts.default] requested resource not granted",
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        `${JSON.stringify({ code: 0, data: Buffer.from("ID3OK").toString("base64") })}\n`,
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch,
+  });
+  expect(seenAuthHeader).toBeNull();
+  expect(seenResourceIds).toEqual(["seed-tts-2.0", "volc.service_type.10029"]);
+  expect(doubaoFallbackRes.audioBuffer.toString("ascii")).toBe("ID3OK");
+
+  // DeepSeek native /v1/tools/tts succeeds with Stella/Tide; compatible gateway also works
+  const dsPreset = CLOUD_TTS_PRESETS.find((p) => p.id === "deepseek-tts");
+  expect(dsPreset?.pillLabel).toBe("DeepSeek");
+  expect(dsPreset?.voices.map((v) => v.value)).toEqual(["stella", "tide"]);
+
   setSecret("tts:deepseek-tts", "sk-ds-tts-key");
-  await expect(
-    synthesizeSpeech({
-      text: "测试",
-      engine: "cloud",
-      provider: "deepseek-tts",
-      baseUrl: "https://api.deepseek.com/v1",
-    })
-  ).rejects.toThrow(/DeepSeek 官方接口暂未开放原生语音合成/);
+  let dsTtsUrl = "";
+  let dsTtsBody: Record<string, unknown> = {};
+  const dsNativeRes = await synthesizeSpeech({
+    text: "深度求索语音播报测试",
+    engine: "cloud",
+    provider: "deepseek-tts",
+    baseUrl: "https://api.deepseek.com",
+    voice: "stella",
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+      dsTtsUrl = String(input);
+      dsTtsBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(Buffer.from("RIFFdswav"), {
+        status: 200,
+        headers: { "Content-Type": "audio/wav" },
+      });
+    }) as typeof fetch,
+  });
+  expect(dsTtsUrl).toBe("https://api.deepseek.com/v1/tools/tts");
+  expect(dsTtsBody).toMatchObject({ voice_id: "stella", format: "wav" });
+  expect(dsNativeRes.audioBuffer.toString("ascii")).toBe("RIFFdswav");
 
   const gatewayRes = await synthesizeSpeech({
     text: "兼容网关测试",
@@ -277,4 +331,35 @@ test("Cloud TTS removes xiaomi-mimo-cn, adds new providers, expands local models
     }) as typeof fetch,
   });
   expect(gatewayRes.audioBuffer.toString("ascii")).toBe("MP3OK");
+
+  // Model auto-discovery (Fish Audio + OpenAI-compatible + Edge v2 token format)
+  const fishModels = await discoverCloudTtsModels({
+    provider: "fish-audio-tts",
+    apiKey: "fish-test-key",
+    fetchImpl: (async () =>
+      new Response(JSON.stringify({ items: [] }), { status: 200 })) as typeof fetch,
+  });
+  expect(fishModels.source).toBe("remote");
+  expect(fishModels.models).toEqual(expect.arrayContaining(["s1", "speech-1.6", "speech-1.5"]));
+
+  const sfModels = await discoverCloudTtsModels({
+    provider: "siliconflow-tts",
+    apiKey: "sf-test-key",
+    fetchImpl: (async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: "FunAudioLLM/CosyVoice2-0.5B" },
+            { id: "fnlp/MOSS-TTSD-v0.5" },
+            { id: "deepseek-ai/DeepSeek-V3" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as typeof fetch,
+  });
+  expect(sfModels.models).toContain("fnlp/MOSS-TTSD-v0.5");
+  expect(sfModels.models).not.toContain("deepseek-ai/DeepSeek-V3");
+
+  const gecToken = generateSecMsGecV2(1764390000);
+  expect(gecToken).toMatch(/^[0-9A-F]{16}-[0-9A-F]{64}$/);
 });

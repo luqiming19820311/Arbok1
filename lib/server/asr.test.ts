@@ -7,6 +7,7 @@ import {
   deleteLocalAsrModel,
   downloadDirectAudioFile,
   downloadLocalAsrModel,
+  getCloudAsrChunkPlan,
   parseQwen3AsrOutput,
   parseSrtOrVtt,
   parseWhisperJson,
@@ -14,11 +15,20 @@ import {
   runLocalQwen3AsrJob,
   runLocalWhisperJob,
   splitQwen3TextToTimedSegments,
+  transcribeChunkWithCloudApi,
   transcribeChunksWithCheckpoint,
 } from "./asr";
+import { refreshSubscriptions } from "./adapters";
 import { migrateLegacyCloudAsrSettings } from "@/lib/arbok/providers";
 import { parseRssFeed } from "./adapters/podcast";
-import { closeDbForTests, getAsrJob, getEpisodeById } from "./db";
+import {
+  closeDbForTests,
+  getAsrJob,
+  getEpisodeById,
+  listEpisodes,
+  upsertEpisodeByExternalId,
+  upsertSubscription,
+} from "./db";
 import { listLocalAsrModels } from "./env";
 import { resetMemoryKeychain } from "./keychain";
 
@@ -323,9 +333,12 @@ test("Qwen3-ASR local engine parses llama-mtmd-cli output, splits timed segments
   expect(job?.message).toContain("Qwen3-ASR 0.6B");
 });
 
-test("cloud ASR endpoint resolution and legacy settings migration match SubCast presets", () => {
+test("cloud ASR endpoint resolution, protocol handling (DeepSeek/Doubao/OpenAI/Zhipu/StepFun), and legacy settings migration", async () => {
   expect(resolveCloudAsrTranscriptionUrl("https://api.deepseek.com", "deepseek-asr")).toBe(
-    "https://api.deepseek.com/v1/audio/transcriptions"
+    "https://api.deepseek.com/v1/tools/asr"
+  );
+  expect(resolveCloudAsrTranscriptionUrl("https://openspeech.bytedance.com/api/v3", "doubao")).toBe(
+    "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
   );
   expect(resolveCloudAsrTranscriptionUrl("https://api.siliconflow.cn/v1", "siliconflow")).toBe(
     "https://api.siliconflow.cn/v1/audio/transcriptions"
@@ -333,9 +346,112 @@ test("cloud ASR endpoint resolution and legacy settings migration match SubCast 
   expect(resolveCloudAsrTranscriptionUrl("https://open.bigmodel.cn/api/paas/v4", "zhipu-asr")).toBe(
     "https://open.bigmodel.cn/api/paas/v4/audio/transcriptions"
   );
+  expect(resolveCloudAsrTranscriptionUrl("https://api.stepfun.com/v1", "stepfun-asr", "stepaudio-2.5-asr")).toBe(
+    "https://api.stepfun.com/v1/audio/asr/sse"
+  );
   expect(resolveCloudAsrTranscriptionUrl("http://127.0.0.1:8765/v1", "local-asr-service")).toBe(
     "http://127.0.0.1:8765/v1/audio/transcriptions"
   );
+
+  expect(getCloudAsrChunkPlan("deepseek-asr")).toMatchObject({
+    format: "wav",
+    chunkDurationSec: 90,
+    forceTranscode: true,
+  });
+  expect(getCloudAsrChunkPlan("zhipu-asr")).toMatchObject({
+    chunkDurationSec: 28,
+    forceTranscode: true,
+  });
+
+  const wavChunk = path.join(tmpDir, "clip.wav");
+  fs.writeFileSync(wavChunk, Buffer.from("RIFFfakewavdata"));
+
+  // 1. DeepSeek native /v1/tools/asr sends multipart file only and splits text across duration_ms
+  let dsUrl = "";
+  let dsHasModelField = false;
+  const dsSegs = await transcribeChunkWithCloudApi(wavChunk, {
+    provider: "deepseek-asr",
+    baseUrl: "https://api.deepseek.com",
+    apiKey: "sk-ds-test",
+    fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+      dsUrl = String(input);
+      const fd = init?.body as FormData;
+      dsHasModelField = fd.has("model");
+      return new Response(
+        JSON.stringify({
+          request_id: "req-1",
+          text: "这是第一句足够长的深度求索语音转写测试内容。这是第二句同样带有中文标点的字幕验证结果！",
+          duration_ms: 12000,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch,
+  });
+  expect(dsUrl).toBe("https://api.deepseek.com/v1/tools/asr");
+  expect(dsHasModelField).toBe(false);
+  expect(dsSegs.length).toBeGreaterThanOrEqual(2);
+  expect(dsSegs[dsSegs.length - 1].end).toBe(12);
+
+  // 2. Doubao V3 Flash ASR sends JSON + base64 audio with X-Api-Key (no Bearer) and parses ms utterances
+  let dbHeaders: Headers | null = null;
+  const dbSegs = await transcribeChunkWithCloudApi(wavChunk, {
+    provider: "doubao",
+    baseUrl: "https://openspeech.bytedance.com/api/v3",
+    apiKey: "volc-key-123",
+    fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+      dbHeaders = new Headers(init?.headers);
+      return new Response(
+        JSON.stringify({
+          result: {
+            utterances: [
+              { start_time: 500, end_time: 3200, text: "豆包极速版转写成功" },
+            ],
+          },
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "x-api-status-code": "20000000",
+          },
+        }
+      );
+    }) as typeof fetch,
+  });
+  expect(dbHeaders!.get("X-Api-Key")).toBe("volc-key-123");
+  expect(dbHeaders!.get("Authorization")).toBeNull();
+  expect(dbHeaders!.get("X-Api-Resource-Id")).toBe("volc.bigasr.auc_turbo");
+  expect(dbSegs).toEqual([{ start: 0.5, end: 3.2, orig: "豆包极速版转写成功" }]);
+
+  // 3. OpenAI gpt-4o-mini-transcribe uses response_format=json instead of verbose_json
+  let seenOpenAiFormat = "";
+  await transcribeChunkWithCloudApi(wavChunk, {
+    provider: "openai",
+    model: "gpt-4o-mini-transcribe",
+    apiKey: "sk-oa",
+    fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+      const fd = init?.body as FormData;
+      seenOpenAiFormat = String(fd.get("response_format"));
+      return new Response(JSON.stringify({ text: "OpenAI transcribe works." }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch,
+  });
+  expect(seenOpenAiFormat).toBe("json");
+
+  // 4. Network error includes readable endpoint context instead of bare "fetch failed"
+  await expect(
+    transcribeChunkWithCloudApi(wavChunk, {
+      provider: "deepseek-asr",
+      apiKey: "sk-ds",
+      fetchImpl: (async () => {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: { code: "ECONNRESET", message: "socket hang up" },
+        });
+      }) as typeof fetch,
+    })
+  ).rejects.toThrow(/ECONNRESET.*https:\/\/api\.deepseek\.com\/v1\/tools\/asr/);
 
   const migratedSf = migrateLegacyCloudAsrSettings({
     cloudAsrProvider: "siliconflow",
@@ -352,4 +468,122 @@ test("cloud ASR endpoint resolution and legacy settings migration match SubCast 
   });
   expect(migratedDs.cloudAsrBaseUrl).toBe("https://api.deepseek.com");
   expect(migratedDs.cloudAsrModel).toBe("asr");
+});
+
+test("channel refresh paginates Bilibili medialist and updates existing subscribed video metadata", async () => {
+  upsertSubscription({
+    id: "sub-bili-946974",
+    name: "影视飓风",
+    platform: "bilibili",
+    sourceUrl: "https://space.bilibili.com/946974",
+    externalId: "946974",
+    gradient: "linear-gradient(135deg, #9d174d, #4c1d95)",
+    shortLabel: "影视飓",
+  });
+
+  // Pre-seed an existing subscribed video with outdated title & missing subId
+  upsertEpisodeByExternalId({
+    id: "ep-bili-BV1OLD0001",
+    subId: null,
+    externalId: "BV1OLD0001",
+    platform: "bilibili",
+    channel: "影视飓风",
+    title: "旧标题待更新",
+    date: "3 天前",
+    durationSec: 600,
+    positionSec: 0,
+    mediaType: "video",
+    language: "zh",
+    hasOfficialSub: false,
+    isBilingual: false,
+    hasAiGuide: false,
+    isOffline: false,
+    gradient: "linear-gradient(135deg, #9d174d, #4c1d95)",
+    coverLabel: "影视飓风",
+    pageUrl: "https://www.bilibili.com/video/BV1OLD0001",
+    transcript: [],
+    guide: null,
+    chat: [],
+  });
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    const u = String(input);
+    if (u.includes("medialist/resource/list") && !u.includes("oid=")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            has_more: true,
+            media_list: [
+              {
+                id: 1001,
+                bv_id: "BV1NEW0002",
+                title: "最新一期更新视频",
+                intro: "新简介",
+                cover: "https://i0.hdslb.com/new.jpg",
+                duration: 1235,
+                pubtime: Math.floor(Date.now() / 1000) - 3600,
+                upper: { name: "影视飓风", face: "https://i0.hdslb.com/avatar.jpg" },
+              },
+              {
+                id: 1000,
+                bv_id: "BV1OLD0001",
+                title: "已更新的完整视频标题",
+                intro: "补充了详细简介",
+                cover: "https://i0.hdslb.com/old.jpg",
+                duration: 900,
+                pubtime: Math.floor(Date.now() / 1000) - 86400,
+                upper: { name: "影视飓风", face: "https://i0.hdslb.com/avatar.jpg" },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (u.includes("medialist/resource/list") && u.includes("oid=1000")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            has_more: false,
+            media_list: [
+              {
+                id: 999,
+                bv_id: "BV1PAGE2003",
+                title: "第二页历史订阅视频",
+                intro: "分页拉取",
+                cover: "https://i0.hdslb.com/p2.jpg",
+                duration: 720,
+                pubtime: Math.floor(Date.now() / 1000) - 172800,
+                upper: { name: "影视飓风", face: "https://i0.hdslb.com/avatar.jpg" },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (u.includes("web-interface/card")) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: { card: { name: "影视飓风", sign: "无限进步！最新签名" } },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response(JSON.stringify({ code: -404 }), { status: 404 });
+  }) as typeof fetch;
+
+  const res = await refreshSubscriptions("sub-bili-946974", mockFetch);
+  expect(res.refreshedSources).toBe(1);
+  expect(res.newEpisodes).toBe(2);
+  expect(res.updatedEpisodes).toBe(1);
+
+  const updated = getEpisodeById("ep-bili-BV1OLD0001");
+  expect(updated?.title).toBe("已更新的完整视频标题");
+  expect(updated?.subId).toBe("sub-bili-946974");
+  expect(updated?.description).toBe("补充了详细简介");
+  expect(listEpisodes().some((e) => e.externalId === "BV1PAGE2003")).toBe(true);
 });

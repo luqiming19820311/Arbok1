@@ -9,6 +9,7 @@ import type {
 import { runIsolatedSubprocess } from "../asr";
 import { resolveBinary } from "../env";
 import { getSecret, setSecret } from "../keychain";
+import { proxyFetch } from "../proxy";
 import { detectLanguageFromText, formatRelativeDate } from "./podcast";
 
 const BILI_UA =
@@ -619,31 +620,76 @@ async function fetchBilibiliSpaceViaMediaList(
   };
 
   try {
-    const res = await doFetch(
-      `https://api.bilibili.com/x/v2/medialist/resource/list?type=1&biz_id=${encodeURIComponent(mid)}&ps=${Math.max(1, Math.min(20, limit))}`,
-      { headers }
-    );
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      code: number;
-      data?: {
-        media_list?: Array<{
-          bv_id?: string;
-          bvid?: string;
-          title?: string;
-          intro?: string;
-          cover?: string;
-          duration?: number;
-          pubtime?: number;
-          upper?: { name?: string; face?: string };
-        }>;
+    const collected: Array<{
+      id?: number;
+      bv_id?: string;
+      bvid?: string;
+      title?: string;
+      intro?: string;
+      cover?: string;
+      duration?: number;
+      pubtime?: number;
+      upper?: { name?: string; face?: string };
+    }> = [];
+    const seenBvids = new Set<string>();
+    const targetCount = Math.max(1, Math.min(100, limit));
+    const maxPages = Math.min(6, Math.ceil(targetCount / 20));
+    let cursorOid: number | null = null;
+
+    for (let page = 0; page < maxPages && collected.length < targetCount; page++) {
+      const pageSize = Math.min(20, targetCount - collected.length);
+      const cursorQuery =
+        cursorOid !== null ? `&oid=${encodeURIComponent(String(cursorOid))}&otype=2&with_current=false` : "";
+      const res = await doFetch(
+        `https://api.bilibili.com/x/v2/medialist/resource/list?type=1&biz_id=${encodeURIComponent(mid)}&ps=${pageSize}${cursorQuery}`,
+        { headers }
+      );
+      if (!res.ok) {
+        if (page === 0) return null;
+        break;
+      }
+      const json = (await res.json()) as {
+        code: number;
+        data?: {
+          has_more?: boolean;
+          media_list?: Array<{
+            id?: number;
+            bv_id?: string;
+            bvid?: string;
+            title?: string;
+            intro?: string;
+            cover?: string;
+            duration?: number;
+            pubtime?: number;
+            upper?: { name?: string; face?: string };
+          }>;
+        };
       };
-    };
-    if (json.code !== 0 || !Array.isArray(json.data?.media_list)) {
-      return null;
+      if (json.code !== 0 || !Array.isArray(json.data?.media_list)) {
+        if (page === 0) return null;
+        break;
+      }
+
+      const pageList = json.data.media_list;
+      if (pageList.length === 0) break;
+
+      let addedThisPage = 0;
+      for (const item of pageList) {
+        const key = item.bv_id || item.bvid || "";
+        if (!key || seenBvids.has(key)) continue;
+        seenBvids.add(key);
+        collected.push(item);
+        addedThisPage += 1;
+      }
+
+      const lastId = pageList[pageList.length - 1]?.id;
+      if (!json.data.has_more || typeof lastId !== "number" || addedThisPage === 0) {
+        break;
+      }
+      cursorOid = lastId;
     }
 
-    const list = json.data.media_list;
+    const list = collected;
     let channel = list.find((m) => m.upper?.name)?.upper?.name ?? "";
     let avatarUrl = normalizeHttpsUrl(
       list.find((m) => m.upper?.face)?.upper?.face
@@ -700,7 +746,7 @@ export async function parseBilibiliUrl(
   url: string,
   options?: { limit?: number; fetchImpl?: typeof fetch }
 ): Promise<{ subscription?: Subscription; episodes: Episode[] }> {
-  const doFetch = options?.fetchImpl ?? fetch;
+  const doFetch = options?.fetchImpl ?? proxyFetch;
   const expanded = await resolveBiliShortUrl(url, doFetch);
   const spaceMid = extractBiliSpaceMid(expanded);
 
