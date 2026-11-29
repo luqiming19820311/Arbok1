@@ -75,8 +75,9 @@ test("Phase 3 UI: shortcuts cheat sheet, local media import, play queue, per-cha
   await user.click(screen.getByRole("button", { name: /离线下载/ }));
   expect(screen.getByText("离线媒体与本地文件（断网可用）")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "管理缓存上限" }));
-  const settingsDialog = screen.getByRole("dialog", { name: "Arbok 偏好设置" });
-  expect(settingsDialog.className).toContain("arbok-dialog-fullscreen");
+  const settingsPanel = screen.getByRole("region", { name: "Arbok 偏好设置" });
+  expect(settingsPanel.className).toContain("arbok-settings-panel");
+  expect(screen.getByRole("complementary", { name: "主导航栏" })).toBeTruthy();
   const limitRes = await agent.act({
     steps: [{ ref: "临时缓存上限", action: "setValue", args: ["10 GB"] }],
   });

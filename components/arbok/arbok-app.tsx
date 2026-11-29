@@ -34,17 +34,13 @@ import {
   FolderIcon,
   InboxIcon,
   ListFilterIcon,
-  Maximize2Icon,
   MoonIcon,
   PanelLeftIcon,
-  PauseIcon,
   PlayCircleIcon,
-  PlayIcon,
   PlusIcon,
   RefreshCwIcon,
-  RotateCcwIcon,
-  RotateCwIcon,
   SearchIcon,
+  SettingsIcon,
   SunIcon,
   UploadIcon,
   XIcon,
@@ -75,7 +71,6 @@ import {
 import { getUiCopy, resolveUiLocale } from "@/lib/arbok/i18n";
 import {
   canResumePausedTtsAudio,
-  computeOverlayFontPx,
   evaluateTtsSync,
 } from "@/lib/arbok/tts-sync";
 import { AddSourceDialog } from "./add-source-dialog";
@@ -103,7 +98,6 @@ import {
 } from "./mock-data";
 import { SettingsDialog } from "./settings-dialog";
 import {
-  YouTubeHdPlayer,
   extractYouTubeVideoId,
   type YouTubeHdPlayerHandle,
 } from "./youtube-hd-player";
@@ -226,12 +220,8 @@ export function ArbokApp() {
   const [refreshingChannelId, setRefreshingChannelId] = useState<string | null>(
     null
   );
-  const [listPipOffset, setListPipOffset] = useState<{ x: number; y: number }>({
-    x: 0,
-    y: 0,
-  });
   const [listSearch, setListSearch] = useState("");
-  const [viewMode, setViewMode] = useState<"list" | "player">("list");
+  const [viewMode, setViewMode] = useState<"list" | "player" | "settings">("list");
 
   const [subscriptions, setSubscriptions] = useState<Subscription[]>(
     INITIAL_SUBSCRIPTIONS
@@ -283,7 +273,9 @@ export function ArbokApp() {
   const [collapsedFolders, setCollapsedFolders] = useState<
     Record<string, boolean>
   >({});
-  const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
+  const settingsDialogOpen = viewMode === "settings";
+  const preSettingsViewRef = useRef<"list" | "player">("list");
+  const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const settingsAutoPipRef = useRef(false);
   const [settingsTab, setSettingsTab] = useState("general");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
@@ -1028,6 +1020,38 @@ export function ArbokApp() {
         )
       );
 
+      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+        if (
+          addDialogOpen ||
+          exportDialogOpen ||
+          shortcutsDialogOpen ||
+          manageSubsOpen
+        ) {
+          return;
+        }
+        event.preventDefault();
+        handleSettingsDialogOpenChange(viewMode !== "settings", {
+          restoreFocus: viewMode === "settings",
+        });
+        return;
+      }
+
+      if (
+        event.key === "Escape" &&
+        viewMode === "settings" &&
+        !addDialogOpen &&
+        !exportDialogOpen &&
+        !shortcutsDialogOpen &&
+        !manageSubsOpen &&
+        !target?.closest(
+          '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]'
+        )
+      ) {
+        event.preventDefault();
+        handleSettingsDialogOpenChange(false, { restoreFocus: true });
+        return;
+      }
+
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
         if (
           addDialogOpen ||
@@ -1133,7 +1157,12 @@ export function ArbokApp() {
     if (pendingSeekRef.current !== null && pendingSeekRef.current > 0) {
       return pendingSeekRef.current;
     }
-    if (!useYouTubeHd) {
+    if (useYouTubeHd) {
+      const ytTime = ytPlayerRef.current?.getCurrentTime?.();
+      if (typeof ytTime === "number" && Number.isFinite(ytTime) && ytTime > 0) {
+        return ytTime;
+      }
+    } else {
       const el = getActiveMediaElement();
       if (el && el.readyState >= 1 && Number.isFinite(el.currentTime) && el.currentTime > 0) {
         return el.currentTime;
@@ -1799,6 +1828,17 @@ export function ArbokApp() {
     const next = typeof force === "boolean" ? force : !pipActive;
 
     if (!next) {
+      const closingAwayFromPlayer = viewMode !== "player" && pipActive;
+      if (closingAwayFromPlayer) {
+        const livePos = getLivePlaybackPosition();
+        armPendingSeek(livePos);
+        setEpisodes((prev) =>
+          prev.map((ep) =>
+            ep.id === currentEpId ? { ...ep, positionSec: livePos } : ep
+          )
+        );
+        flushEpisodePosition(currentEpisode.id, livePos);
+      }
       settingsAutoPipRef.current = false;
       const desktopApi = (
         window as unknown as {
@@ -1994,31 +2034,6 @@ export function ArbokApp() {
     toaster.success(`已将 ${unreadIds.length} 期单集标记为已读`);
   }
 
-  function handleStartListPipDrag(event: React.PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0) return;
-    if ((event.target as HTMLElement)?.closest("button")) return;
-    event.preventDefault();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const originX = listPipOffset.x;
-    const originY = listPipOffset.y;
-
-    const onMove = (moveEvent: PointerEvent) => {
-      setListPipOffset({
-        x: originX + (moveEvent.clientX - startX),
-        y: originY + (moveEvent.clientY - startY),
-      });
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-  }
-
   function handlePlayAllFavorites(epIds: string[]) {
     if (epIds.length === 0) return;
     const [firstId, ...restIds] = epIds;
@@ -2065,9 +2080,15 @@ export function ArbokApp() {
       currentEpisode.mediaType === "video" &&
       !audioOnly;
 
+    if (viewMode === "settings") {
+      settingsAutoPipRef.current = false;
+    }
+
     if (leavingPlayer) {
       const livePos = getLivePlaybackPosition();
-      armPendingSeek(livePos);
+      if (!shouldAutoPip) {
+        armPendingSeek(livePos);
+      }
       setEpisodes((prev) =>
         prev.map((ep) =>
           ep.id === currentEpId ? { ...ep, positionSec: livePos } : ep
@@ -2107,13 +2128,22 @@ export function ArbokApp() {
     setViewMode("list");
   }
 
-  function handleSettingsDialogOpenChange(nextOpen: boolean) {
+  function handleSettingsDialogOpenChange(
+    nextOpen: boolean,
+    options?: { restoreFocus?: boolean }
+  ) {
     if (nextOpen) {
+      if (viewMode !== "settings") {
+        preSettingsViewRef.current = viewMode;
+      }
+      const fromPlayer = viewMode === "player";
       const shouldAutoPipForSettings =
         isPlaying && currentEpisode.mediaType === "video" && !audioOnly;
       if (shouldAutoPipForSettings && (!pipActive || pipMode !== "floating")) {
         const livePos = getLivePlaybackPosition();
-        armPendingSeek(livePos);
+        if (!fromPlayer) {
+          armPendingSeek(livePos);
+        }
         setEpisodes((prev) =>
           prev.map((ep) =>
             ep.id === currentEpId ? { ...ep, positionSec: livePos } : ep
@@ -2135,25 +2165,30 @@ export function ArbokApp() {
           docPipWindowRef.current = null;
           setDocPipContainer(null);
         }
-        if (viewMode === "player") {
+        if (fromPlayer) {
           settingsAutoPipRef.current = true;
         }
         setPipMode("floating");
         setPipActive(true);
       }
-      setSettingsDialogOpen(true);
+      setViewMode("settings");
       return;
     }
 
-    setSettingsDialogOpen(false);
-    if (settingsAutoPipRef.current && viewMode === "player") {
-      const livePos = getLivePlaybackPosition();
-      armPendingSeek(livePos);
-      settingsAutoPipRef.current = false;
-      setPipActive(false);
-      setPipMode("none");
+    const targetView = preSettingsViewRef.current;
+    if (targetView === "player") {
+      if (settingsAutoPipRef.current) {
+        settingsAutoPipRef.current = false;
+        setPipActive(false);
+        setPipMode("none");
+      }
+      setViewMode("player");
     } else {
       settingsAutoPipRef.current = false;
+      setViewMode("list");
+    }
+    if (options?.restoreFocus) {
+      settingsTriggerRef.current?.focus();
     }
   }
 
@@ -2236,6 +2271,11 @@ export function ArbokApp() {
   function openEpisode(epId: string, startSec?: number) {
     const switching = currentEpId !== epId;
     const target = episodes.find((e) => e.id === epId);
+    const videoStaysMounted =
+      !switching &&
+      currentEpisode.mediaType === "video" &&
+      !audioOnly &&
+      (viewMode === "player" || (pipActive && pipMode === "floating"));
     const prevLivePos = getLivePlaybackPosition();
     if (switching) {
       setEpisodes((prev) =>
@@ -2264,7 +2304,8 @@ export function ArbokApp() {
       );
     }
     setCurrentEpId(epId);
-    if (viewMode === "list" && pipActive && pipMode === "floating") {
+    settingsAutoPipRef.current = false;
+    if (viewMode !== "player" && pipActive && pipMode === "floating") {
       setPipActive(false);
       setPipMode("none");
     }
@@ -2275,6 +2316,12 @@ export function ArbokApp() {
       setStreamingChatText(null);
       setTranslationProgress(null);
     }
+
+    if (videoStaysMounted && typeof startSec !== "number") {
+      // Video element / YouTube iframe never unmounted — keep playback continuous without seeking.
+      return;
+    }
+
     const rememberedPos = switching ? (target?.positionSec ?? 0) : prevLivePos;
     const isNearEnd =
       target && target.durationSec > 10 && rememberedPos >= target.durationSec - 3;
@@ -2284,6 +2331,29 @@ export function ArbokApp() {
         : isNearEnd
           ? 0
           : rememberedPos;
+
+    if (videoStaysMounted && typeof startSec === "number") {
+      const nextPos = Math.max(
+        0,
+        Math.min(target?.durationSec ?? startSec, startSec)
+      );
+      if (useYouTubeHd) {
+        ytPlayerRef.current?.seekTo(nextPos);
+      } else if (videoRef.current && videoRef.current.readyState >= 1) {
+        videoRef.current.currentTime = nextPos;
+      } else {
+        armPendingSeek(nextPos);
+      }
+      lastReportedPosRef.current = nextPos;
+      setEpisodes((prev) =>
+        prev.map((ep) =>
+          ep.id === epId ? { ...ep, positionSec: nextPos } : ep
+        )
+      );
+      setIsPlaying(true);
+      return;
+    }
+
     armPendingSeek(desiredPos);
 
     if (typeof startSec === "number" || (!switching && prevLivePos > 0)) {
@@ -4602,89 +4672,24 @@ export function ArbokApp() {
             </ScrollArea>
 
             <div className="flex items-center gap-1.5 border-t border-[var(--ui-border)] p-2">
-              <SettingsDialog
-                open={settingsDialogOpen}
-                onOpenChange={handleSettingsDialogOpenChange}
-                activeTab={settingsTab}
-                onActiveTabChange={setSettingsTab}
-                settings={settings}
-                keyStatus={keyStatus}
-                envDeps={envDeps}
-                localAiClis={localAiClis}
-                localModels={localModels}
-                asrModelDownloads={asrModelDownloads}
-                localTtsModels={localTtsModels}
-                cacheUsedMb={cacheUsedMb}
-                storageUsage={storageUsage}
-                llmApiKeyDraft={llmApiKeyDraft}
-                asrApiKeyDraft={asrApiKeyDraft}
-                ttsApiKeyDraft={ttsApiKeyDraft}
-                biliCookieDraft={biliCookieDraft}
-                llmTestResult={llmTestResult}
-                biliQr={biliQr}
-                onUpdateSettings={(patch) => persistSettingsPatch(patch)}
-                onSubtitleModeChange={(mode) => {
-                  setSubtitleMode(mode);
-                  persistSettingsPatch({ subtitleDisplayMode: mode });
-                }}
-                onLlmApiKeyDraftChange={setLlmApiKeyDraft}
-                onAsrApiKeyDraftChange={setAsrApiKeyDraft}
-                onTtsApiKeyDraftChange={setTtsApiKeyDraft}
-                onBiliCookieDraftChange={setBiliCookieDraft}
-                onSaveLlmConfig={handleSaveLlmConfig}
-                onDeleteLlmKey={handleDeleteLlmKey}
-                onTestLlm={handleTestLlm}
-                onSaveAsrConfig={handleSaveAsrConfig}
-                onRefreshLocalModels={handleRefreshLocalModels}
-                onDownloadLocalModel={handleDownloadLocalModel}
-                onDeleteLocalModel={handleDeleteLocalModel}
-                onSaveTtsConfig={handleSaveTtsConfig}
-                onTestTts={handleTestTts}
-                onDownloadLocalTtsModel={handleDownloadLocalTtsModel}
-                onDeleteLocalTtsModel={handleDeleteLocalTtsModel}
-                onClearCache={handleClearCache}
-                onEnforceCacheLru={handleEnforceCacheLru}
-                onTestProxy={async () => {
-                  if (!isBrowserBackendEnabled()) {
-                    toaster.success("代理连通测试通过");
-                    return;
-                  }
-                  const res = await fetch("/api/settings/test-proxy", {
-                    method: "POST",
-                  });
-                  const data = (await res.json()) as {
-                    ok?: boolean;
-                    message?: string;
-                  };
-                  if (data.ok) {
-                    toaster.success(data.message ?? "代理连通测试通过");
-                  } else {
-                    toaster.error(data.message ?? "YouTube 连通失败");
-                  }
-                }}
-                onStartBiliQr={handleStartBiliQr}
-                onLogoutBili={handleLogoutBili}
-                onSaveBiliCookie={async () => {
-                  const trimmed = biliCookieDraft.trim();
-                  persistSettingsPatch(
-                    { biliLoggedIn: Boolean(trimmed) },
-                    { biliCookie: trimmed }
-                  );
-                  setBiliCookieDraft("");
-                  toaster.success("B站 SESSDATA 已加密写入系统钥匙串");
-                  if (
-                    trimmed &&
-                    currentEpisode.platform === "bilibili" &&
-                    currentEpisode.transcript.length === 0 &&
-                    !currentIsDemoPlaceholder
-                  ) {
-                    window.setTimeout(() => {
-                      void handleFetchOfficialSubtitles(currentEpisode.id, true);
-                    }, 300);
-                  }
-                }}
-                onRefreshEnv={handleRefreshEnv}
-              />
+              <Button
+                ref={settingsTriggerRef}
+                aria-label={uiCopy.navSettings}
+                data-active={viewMode === "settings" ? "true" : "false"}
+                className="arbok-nav-button flex-1 justify-between"
+                onClick={() => handleSettingsDialogOpenChange(true)}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <SettingsIcon className="size-4" aria-hidden="true" />
+                  <span>{uiCopy.navSettings}</span>
+                </span>
+                <kbd
+                  aria-hidden="true"
+                  className="rounded border border-[var(--ui-border)] bg-[var(--ui-muted)] px-1 py-0.5 font-sans text-[10px] font-medium text-[var(--ui-muted-foreground)]"
+                >
+                  ⌘,
+                </kbd>
+              </Button>
 
               <ManageSubscriptionsDialog
                 open={manageSubsOpen}
@@ -4731,9 +4736,20 @@ export function ArbokApp() {
         )}
 
         <main className="flex min-w-0 flex-1 flex-col bg-[var(--arbok-canvas)]">
-          {viewMode === "player" ? (
-            <ImmersivePlayer
-              episode={currentEpisode}
+          {(viewMode === "player" ||
+            (pipActive &&
+              pipMode === "floating" &&
+              currentEpisode.mediaType === "video" &&
+              !audioOnly)) && (
+            <div
+              className={
+                viewMode === "player"
+                  ? "flex min-h-0 flex-1 flex-col"
+                  : "pointer-events-none fixed inset-0 z-[70]"
+              }
+            >
+              <ImmersivePlayer
+                episode={currentEpisode}
               allEpisodes={episodes}
               playQueue={playQueue}
               downloadJob={currentDownloadJob}
@@ -4856,6 +4872,8 @@ export function ArbokApp() {
               pipActive={pipActive}
               pipMode={pipMode}
               docPipContainer={docPipContainer}
+              chromeHidden={viewMode !== "player"}
+              onReturnToPlayer={() => openEpisode(currentEpisode.id)}
               onTogglePip={handleTogglePip}
               onPauseDownload={(id) => void handleDownloadAction(id, "pause")}
               onResumeDownload={(id) => void handleDownloadAction(id, "resume")}
@@ -4906,8 +4924,100 @@ export function ArbokApp() {
                 handleSettingsDialogOpenChange(true);
               }}
               onOpenExport={() => setExportDialogOpen(true)}
+              />
+            </div>
+          )}
+
+          {viewMode === "settings" && (
+            <SettingsDialog
+              onClose={() =>
+                handleSettingsDialogOpenChange(false, { restoreFocus: true })
+              }
+              sidebarCollapsed={sidebarCollapsed}
+              onToggleSidebar={() => setSidebarCollapsed(false)}
+              activeTab={settingsTab}
+              onActiveTabChange={setSettingsTab}
+              settings={settings}
+              keyStatus={keyStatus}
+              envDeps={envDeps}
+              localAiClis={localAiClis}
+              localModels={localModels}
+              asrModelDownloads={asrModelDownloads}
+              localTtsModels={localTtsModels}
+              cacheUsedMb={cacheUsedMb}
+              storageUsage={storageUsage}
+              llmApiKeyDraft={llmApiKeyDraft}
+              asrApiKeyDraft={asrApiKeyDraft}
+              ttsApiKeyDraft={ttsApiKeyDraft}
+              biliCookieDraft={biliCookieDraft}
+              llmTestResult={llmTestResult}
+              biliQr={biliQr}
+              onUpdateSettings={(patch) => persistSettingsPatch(patch)}
+              onSubtitleModeChange={(mode) => {
+                setSubtitleMode(mode);
+                persistSettingsPatch({ subtitleDisplayMode: mode });
+              }}
+              onLlmApiKeyDraftChange={setLlmApiKeyDraft}
+              onAsrApiKeyDraftChange={setAsrApiKeyDraft}
+              onTtsApiKeyDraftChange={setTtsApiKeyDraft}
+              onBiliCookieDraftChange={setBiliCookieDraft}
+              onSaveLlmConfig={handleSaveLlmConfig}
+              onDeleteLlmKey={handleDeleteLlmKey}
+              onTestLlm={handleTestLlm}
+              onSaveAsrConfig={handleSaveAsrConfig}
+              onRefreshLocalModels={handleRefreshLocalModels}
+              onDownloadLocalModel={handleDownloadLocalModel}
+              onDeleteLocalModel={handleDeleteLocalModel}
+              onSaveTtsConfig={handleSaveTtsConfig}
+              onTestTts={handleTestTts}
+              onDownloadLocalTtsModel={handleDownloadLocalTtsModel}
+              onDeleteLocalTtsModel={handleDeleteLocalTtsModel}
+              onClearCache={handleClearCache}
+              onEnforceCacheLru={handleEnforceCacheLru}
+              onTestProxy={async () => {
+                if (!isBrowserBackendEnabled()) {
+                  toaster.success("代理连通测试通过");
+                  return;
+                }
+                const res = await fetch("/api/settings/test-proxy", {
+                  method: "POST",
+                });
+                const data = (await res.json()) as {
+                  ok?: boolean;
+                  message?: string;
+                };
+                if (data.ok) {
+                  toaster.success(data.message ?? "代理连通测试通过");
+                } else {
+                  toaster.error(data.message ?? "YouTube 连通失败");
+                }
+              }}
+              onStartBiliQr={handleStartBiliQr}
+              onLogoutBili={handleLogoutBili}
+              onSaveBiliCookie={async () => {
+                const trimmed = biliCookieDraft.trim();
+                persistSettingsPatch(
+                  { biliLoggedIn: Boolean(trimmed) },
+                  { biliCookie: trimmed }
+                );
+                setBiliCookieDraft("");
+                toaster.success("B站 SESSDATA 已加密写入系统钥匙串");
+                if (
+                  trimmed &&
+                  currentEpisode.platform === "bilibili" &&
+                  currentEpisode.transcript.length === 0 &&
+                  !currentIsDemoPlaceholder
+                ) {
+                  window.setTimeout(() => {
+                    void handleFetchOfficialSubtitles(currentEpisode.id, true);
+                  }, 300);
+                }
+              }}
+              onRefreshEnv={handleRefreshEnv}
             />
-          ) : (
+          )}
+
+          {viewMode === "list" && (
             <>
               <header
                 className={`arbok-drag-region flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-[var(--ui-border)] bg-[var(--arbok-surface)]/80 py-2 pr-6 backdrop-blur-md ${
@@ -5278,222 +5388,7 @@ export function ArbokApp() {
         </main>
       </div>
 
-      {viewMode === "list" &&
-        pipActive &&
-        pipMode === "floating" &&
-        currentEpisode.mediaType === "video" &&
-        !audioOnly &&
-        (() => {
-          const activeSeg =
-            currentVideoSegIdx >= 0
-              ? currentEpisode.transcript[currentVideoSegIdx]
-              : null;
-          const canBilingual = currentEpisode.transcript.length > 0;
-          const overlayZhPx = computeOverlayFontPx(
-            settings.subtitleZhFontSize ?? 50,
-            "zh"
-          );
-          const overlayOrigPx = computeOverlayFontPx(
-            settings.subtitleOrigFontSize ?? 50,
-            "orig"
-          );
-          const pipZhPx = Math.max(13, Math.min(Math.round(overlayZhPx * 0.52), 22));
-          const pipOrigPx = Math.max(11, Math.min(Math.round(overlayOrigPx * 0.52), 17));
-          const overlayStyleClass =
-            settings.videoSubtitleStyle === "outline"
-              ? "arbok-sub-overlay-outline"
-              : settings.videoSubtitleStyle === "none"
-                ? "arbok-sub-overlay-none"
-                : "arbok-sub-overlay-translucent";
-          const fontClass =
-            settings.subtitleFontFamily === "lxgw" ? "arbok-font-lxgw" : "";
-
-          return (
-            <div
-              data-testid="pip-stage"
-              aria-label="画中画悬浮播放器"
-              className="fixed right-5 bottom-[84px] z-[70] w-[420px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#18181b] p-1.5 shadow-2xl ring-1 ring-white/15"
-              style={{
-                transform: `translate3d(${listPipOffset.x}px, ${listPipOffset.y}px, 0)`,
-              }}
-            >
-              <div
-                className="group/pip relative flex aspect-video w-full flex-col justify-between overflow-hidden rounded-xl p-2.5 text-white"
-                style={{
-                  background:
-                    youtubeVideoId || videoStreamUrl
-                      ? "#09090b"
-                      : currentEpisode.gradient,
-                }}
-              >
-                {youtubeVideoId ? (
-                  <YouTubeHdPlayer
-                    ref={ytPlayerRef}
-                    videoId={youtubeVideoId}
-                    initialTimeSec={currentEpisode.positionSec}
-                    isPlaying={isPlaying}
-                    playbackRate={playbackRate}
-                    volume={effectiveMediaVolume}
-                    preferredQuality={videoQuality}
-                    onTimeUpdate={(sec) => {
-                      if (Math.abs(sec - lastReportedPosRef.current) < 0.25) return;
-                      lastReportedPosRef.current = sec;
-                      setEpisodes((prev) =>
-                        prev.map((ep) =>
-                          ep.id === currentEpId ? { ...ep, positionSec: sec } : ep
-                        )
-                      );
-                    }}
-                    onDurationReady={(dur) => {
-                      setEpisodes((prev) =>
-                        prev.map((ep) =>
-                          ep.id === currentEpId &&
-                          Math.abs(ep.durationSec - dur) > 3
-                            ? { ...ep, durationSec: dur }
-                            : ep
-                        )
-                      );
-                    }}
-                    onPlayingChange={(playing) => setIsPlaying(playing)}
-                    onBufferingChange={(buffering) => setIsBuffering(buffering)}
-                    onActualQualityChange={(q, maxQ) => {
-                      setActualQuality(q);
-                      setMaxAvailableQuality(maxQ ?? null);
-                    }}
-                    onEnded={handleMediaEnded}
-                    onEmbedUnavailable={() => {
-                      setYtEmbedFallbackEpId(currentEpisode.id);
-                    }}
-                  />
-                ) : (
-                  videoStreamUrl && (
-                    <video
-                      ref={videoRef}
-                      src={videoStreamUrl}
-                      poster={currentEpisode.coverUrl}
-                      playsInline
-                      preload="metadata"
-                      className="absolute inset-0 h-full w-full bg-black object-contain"
-                      onClick={() => setIsPlaying((p) => !p)}
-                      onTimeUpdate={() => handleMediaTimeUpdate(videoRef.current)}
-                      onLoadedMetadata={() =>
-                        handleMediaLoadedMetadata(videoRef.current)
-                      }
-                      onWaiting={() => setIsBuffering(true)}
-                      onCanPlay={() => handleMediaCanPlay(videoRef.current)}
-                      onPlaying={() => handleMediaCanPlay(videoRef.current)}
-                      onEnded={handleMediaEnded}
-                      onError={handleMediaError}
-                    />
-                  )
-                )}
-
-                <div
-                  onPointerDown={handleStartListPipDrag}
-                  className="pointer-events-auto relative z-30 flex cursor-move items-center justify-between gap-2 rounded-lg bg-black/65 px-2.5 py-1.5 opacity-95 backdrop-blur-md transition-opacity"
-                >
-                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-white/95">
-                    {currentEpisode.title}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      aria-label="画中画快退 15 秒"
-                      className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/15"
-                      onClick={() => handleSkip(-15)}
-                    >
-                      <RotateCcwIcon className="size-3" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      aria-label={isPlaying ? "画中画暂停" : "画中画播放"}
-                      className="size-6 rounded-full border-transparent bg-white/15 p-0 text-white hover:bg-white/25"
-                      onClick={() => setIsPlaying((p) => !p)}
-                    >
-                      {isPlaying ? (
-                        <PauseIcon className="size-3" aria-hidden="true" />
-                      ) : (
-                        <PlayIcon
-                          className="size-3 translate-x-[0.5px]"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </Button>
-                    <Button
-                      aria-label="画中画快进 15 秒"
-                      className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/15"
-                      onClick={() => handleSkip(15)}
-                    >
-                      <RotateCwIcon className="size-3" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      aria-label="回到播放页"
-                      title="回到播放页"
-                      className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/20"
-                      onClick={() => {
-                        handleSettingsDialogOpenChange(false);
-                        openEpisode(currentEpisode.id);
-                      }}
-                    >
-                      <Maximize2Icon className="size-3" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      aria-label="退出画中画"
-                      title="关闭画中画"
-                      className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/20"
-                      onClick={() => void handleTogglePip(false)}
-                    >
-                      <XIcon className="size-3" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-
-                {!youtubeVideoId && !videoStreamUrl && (
-                  <div className="relative z-10 flex flex-col items-center gap-1 text-center">
-                    <div className="text-sm font-bold tracking-tight">
-                      {currentEpisode.coverLabel}
-                    </div>
-                    <div className="text-[11px] text-white/80">
-                      {isPlaying ? "画中画播放中" : "已暂停"}
-                    </div>
-                  </div>
-                )}
-
-                {subtitleMode !== "none" &&
-                  activeSeg &&
-                  ((canBilingual && subtitleMode !== "orig" && activeSeg.zh) ||
-                    subtitleMode !== "zh") && (
-                    <div
-                      data-testid="video-subtitle-overlay"
-                      className={`pointer-events-none relative z-20 mx-auto max-w-[94%] text-center text-white antialiased ${overlayStyleClass} ${fontClass}`}
-                    >
-                      {canBilingual &&
-                        subtitleMode !== "orig" &&
-                        activeSeg.zh && (
-                          <div
-                            className="font-semibold leading-[1.3] text-white"
-                            style={{ fontSize: `${pipZhPx}px` }}
-                          >
-                            {activeSeg.zh}
-                          </div>
-                        )}
-                      {(!canBilingual ||
-                        !activeSeg.zh ||
-                        subtitleMode !== "zh") && (
-                        <div
-                          translate="no"
-                          className="notranslate mt-0.5 leading-[1.32] text-white/90"
-                          style={{ fontSize: `${pipOrigPx}px` }}
-                        >
-                          {activeSeg.orig}
-                        </div>
-                      )}
-                    </div>
-                  )}
-              </div>
-            </div>
-          );
-        })()}
-
-      {viewMode === "list" && (
+      {viewMode !== "player" && (
         <MiniPlayer
           episode={currentEpisode}
           allEpisodes={episodes}

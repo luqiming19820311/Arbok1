@@ -481,18 +481,26 @@ test("supports auto-PiP when navigating away from playing video, unread/read/fav
   await user.click(screen.getByRole("button", { name: "继续播放" }));
   expect(screen.getByRole("tab", { name: "字幕" })).toBeTruthy();
 
-  // Opening Settings while playing a video automatically enables floating PiP over Settings
+  // Capture exact DOM reference of the video stage to prove zero unmount/remount across switches
+  const initialVideoStage = screen.getByTestId("video-stage");
+
+  // Opening Settings renders inline right pane while left sidebar stays fixed AND floating PiP stays mounted (same DOM node!)
   await user.click(screen.getByRole("button", { name: /偏好设置/ }));
-  expect(screen.getByTestId("pip-stage")).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Arbok 偏好设置" })).toBeTruthy();
+  expect(screen.getByRole("complementary", { name: "主导航栏" })).toBeTruthy();
+  const pipInSettings = screen.getByTestId("pip-stage");
+  expect(pipInSettings).toBe(initialVideoStage);
   await user.click(screen.getByRole("tab", { name: /语音转写/ }));
   await user.click(screen.getByRole("button", { name: /云端服务/ }));
   expect(screen.getByRole("button", { name: "volc.seedasr.auc" })).toBeTruthy();
-  // Closing Settings restores player from auto-PiP
+  // Closing Settings restores player from auto-PiP with the exact same video stage DOM node
   await user.click(screen.getByRole("button", { name: "关闭偏好设置" }));
   expect(screen.queryByTestId("pip-stage")).toBeNull();
+  expect(screen.getByTestId("video-stage")).toBe(initialVideoStage);
 
+  // Switch Player -> Subscription -> Settings -> Home -> Player repeatedly without remounting video stage
   await user.click(screen.getByRole("button", { name: "订阅：影视飓风" }));
-  expect(screen.getByTestId("pip-stage")).toBeTruthy();
+  expect(screen.getByTestId("pip-stage")).toBe(initialVideoStage);
   expect(screen.getByTestId("video-subtitle-overlay")).toBeTruthy();
 
   // Channel bio and year/month/day date filter appear on individual subscription view
@@ -501,6 +509,22 @@ test("supports auto-PiP when navigating away from playing video, unread/read/fav
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "展开按天筛选日历" }));
   expect(screen.getByRole("group", { name: "按日期筛选" })).toBeTruthy();
+
+  // From subscription view with PiP active, open Settings -> PiP stays mounted over Settings
+  await user.click(screen.getByRole("button", { name: /偏好设置/ }));
+  expect(screen.getByRole("region", { name: "Arbok 偏好设置" })).toBeTruthy();
+  expect(screen.getByTestId("pip-stage")).toBe(initialVideoStage);
+
+  // Directly click left sidebar Home from inside Settings -> leaves Settings while keeping PiP mounted
+  await user.click(screen.getByRole("button", { name: /首页/ }));
+  expect(screen.queryByRole("region", { name: "Arbok 偏好设置" })).toBeNull();
+  expect(screen.getByTestId("pip-stage")).toBe(initialVideoStage);
+
+  // Return to player from floating PiP -> exact same DOM node, then exit back and close PiP
+  await user.click(screen.getByRole("button", { name: "回到播放页" }));
+  expect(screen.getByTestId("video-stage")).toBe(initialVideoStage);
+  await user.click(screen.getByRole("button", { name: "订阅：影视飓风" }));
+  expect(screen.getByTestId("pip-stage")).toBe(initialVideoStage);
 
   // Close auto-PiP cleanly
   await user.click(screen.getByRole("button", { name: "退出画中画" }));

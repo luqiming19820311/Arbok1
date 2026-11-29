@@ -68,6 +68,7 @@ export interface YouTubeHdPlayerHandle {
   play: () => void;
   pause: () => void;
   seekTo: (sec: number) => void;
+  getCurrentTime: () => number | null;
   setPlaybackRate: (rate: number) => void;
   setVolume: (volume01: number) => void;
   setQuality: (quality: string) => void;
@@ -210,6 +211,10 @@ export function YouTubeHdPlayer({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YtPlayerInstance | null>(null);
   const readyRef = useRef(false);
+  const pendingInitialSeekRef = useRef<{
+    target: number;
+    deadline: number;
+  } | null>(null);
 
   const latestPropsRef = useRef({
     initialTimeSec,
@@ -280,7 +285,17 @@ export function YouTubeHdPlayer({
       if (readyRef.current) playerRef.current?.pauseVideo();
     },
     seekTo(sec: number) {
+      pendingInitialSeekRef.current = null;
       if (readyRef.current) playerRef.current?.seekTo(sec, true);
+    },
+    getCurrentTime() {
+      if (!readyRef.current || !playerRef.current) return null;
+      try {
+        const t = playerRef.current.getCurrentTime();
+        return Number.isFinite(t) && t >= 0 ? t : null;
+      } catch {
+        return null;
+      }
     },
     setPlaybackRate(rate: number) {
       if (readyRef.current) playerRef.current?.setPlaybackRate(rate);
@@ -316,7 +331,7 @@ export function YouTubeHdPlayer({
         hostRef.current.appendChild(mountNode);
 
         const initial = latestPropsRef.current;
-        let pendingInitialSeek: { target: number; deadline: number } | null =
+        pendingInitialSeekRef.current =
           initial.initialTimeSec > 1
             ? {
                 target: initial.initialTimeSec,
@@ -355,11 +370,18 @@ export function YouTubeHdPlayer({
                 cur.onDurationReady(Math.round(dur));
               }
               if (cur.initialTimeSec > 1) {
-                pendingInitialSeek = {
-                  target: cur.initialTimeSec,
-                  deadline: Date.now() + 6000,
-                };
-                player.seekTo(cur.initialTimeSec, true);
+                const currentT = player.getCurrentTime?.() ?? 0;
+                if (Math.abs(currentT - cur.initialTimeSec) > 3) {
+                  pendingInitialSeekRef.current = {
+                    target: cur.initialTimeSec,
+                    deadline: Date.now() + 6000,
+                  };
+                  player.seekTo(cur.initialTimeSec, true);
+                } else {
+                  pendingInitialSeekRef.current = null;
+                }
+              } else {
+                pendingInitialSeekRef.current = null;
               }
               if (cur.isPlaying) {
                 player.playVideo();
@@ -375,12 +397,15 @@ export function YouTubeHdPlayer({
               const cur = latestPropsRef.current;
               if (ev.data === YT.PlayerState.PLAYING) {
                 disableYouTubeCaptions(player);
-                if (pendingInitialSeek) {
+                const pending = pendingInitialSeekRef.current;
+                if (pending) {
                   const nowSec = player.getCurrentTime?.() ?? 0;
-                  if (nowSec < pendingInitialSeek.target - 3) {
-                    player.seekTo(pendingInitialSeek.target, true);
-                  } else if (Math.abs(nowSec - pendingInitialSeek.target) <= 3) {
-                    pendingInitialSeek = null;
+                  if (Date.now() >= pending.deadline) {
+                    pendingInitialSeekRef.current = null;
+                  } else if (nowSec < pending.target - 3) {
+                    player.seekTo(pending.target, true);
+                  } else {
+                    pendingInitialSeekRef.current = null;
                   }
                 }
                 cur.onBufferingChange(false);
@@ -393,7 +418,7 @@ export function YouTubeHdPlayer({
                 disableYouTubeCaptions(player);
                 cur.onBufferingChange(true);
               } else if (ev.data === YT.PlayerState.ENDED) {
-                pendingInitialSeek = null;
+                pendingInitialSeekRef.current = null;
                 cur.onBufferingChange(false);
                 cur.onEnded();
               }
@@ -422,12 +447,10 @@ export function YouTubeHdPlayer({
           try {
             const t = playerRef.current.getCurrentTime();
             if (Number.isFinite(t) && t >= 0) {
-              if (pendingInitialSeek) {
-                if (Math.abs(t - pendingInitialSeek.target) <= 3) {
-                  pendingInitialSeek = null;
-                  latestPropsRef.current.onTimeUpdate(t);
-                } else if (Date.now() >= pendingInitialSeek.deadline) {
-                  pendingInitialSeek = null;
+              const pending = pendingInitialSeekRef.current;
+              if (pending) {
+                if (t >= pending.target - 3 || Date.now() >= pending.deadline) {
+                  pendingInitialSeekRef.current = null;
                   latestPropsRef.current.onTimeUpdate(t);
                 }
               } else {
@@ -455,6 +478,7 @@ export function YouTubeHdPlayer({
     return () => {
       cancelled = true;
       readyRef.current = false;
+      pendingInitialSeekRef.current = null;
       if (pollTimer !== null) window.clearInterval(pollTimer);
       try {
         playerRef.current?.destroy();

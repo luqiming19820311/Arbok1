@@ -11,16 +11,6 @@ import {
 } from "@ui-sdk/react/alert-dialog";
 import { Button } from "@ui-sdk/react/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogShortcut,
-  DialogTitle,
-  DialogTrigger,
-} from "@ui-sdk/react/dialog";
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field";
 import { Input } from "@ui-sdk/react/input";
 import {
@@ -75,9 +65,9 @@ import {
   LockIcon,
   MessageSquareIcon,
   MicIcon,
+  PanelLeftIcon,
   QrCodeIcon,
   RefreshCwIcon,
-  SettingsIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
@@ -147,8 +137,9 @@ function formatProtectedBytes(bytes?: number): string {
 }
 
 interface SettingsDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   activeTab: string;
   onActiveTabChange: (tab: string) => void;
   settings: AppSettings;
@@ -260,8 +251,9 @@ const PROXY_MODES = [
 ];
 
 export function SettingsDialog({
-  open,
-  onOpenChange,
+  onClose,
+  sidebarCollapsed = false,
+  onToggleSidebar,
   activeTab,
   onActiveTabChange,
   settings,
@@ -738,45 +730,53 @@ export function SettingsDialog({
   const copy = getUiCopy(settings.uiLanguage);
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} closeOnOutsidePress={false}>
-      <DialogTrigger
-        shortcut="mod+,"
-        className="arbok-nav-button flex-1 justify-between"
+    <section
+      role="region"
+      aria-label={copy.settingsTitle}
+      className="arbok-settings-panel flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ui-background)]"
+    >
+      <div
+        className={`arbok-drag-region flex shrink-0 items-center justify-between gap-3 border-b border-[var(--ui-border)] bg-[var(--arbok-surface)] py-3.5 pr-7 ${
+          sidebarCollapsed ? "pl-20" : "pl-7"
+        }`}
       >
-        <span className="inline-flex items-center gap-2">
-          <SettingsIcon className="size-4" aria-hidden="true" />
-          <span>{copy.navSettings}</span>
-        </span>
-        <DialogShortcut className="text-[11px] opacity-75" />
-      </DialogTrigger>
-      <DialogBackdrop />
-      <DialogContent className="arbok-dialog-fullscreen">
-        <div className="arbok-drag-region flex shrink-0 items-center justify-between border-b border-[var(--ui-border)] bg-[var(--arbok-surface)] px-7 pt-10 pb-3.5">
-          <div>
-            <DialogTitle className="text-base font-semibold text-[var(--ui-foreground)]">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {sidebarCollapsed && onToggleSidebar && (
+            <Button
+              aria-label="展开侧边栏"
+              className="arbok-no-drag size-8 shrink-0 border-transparent bg-transparent"
+              onClick={onToggleSidebar}
+            >
+              <PanelLeftIcon className="size-4" aria-hidden="true" />
+            </Button>
+          )}
+          <div className="min-w-0">
+            <h1 className="text-base font-semibold text-[var(--ui-foreground)]">
               {copy.settingsTitle}
-            </DialogTitle>
-            <DialogDescription className="mt-0.5 text-xs text-[var(--ui-muted-foreground)]">
+            </h1>
+            <p className="mt-0.5 text-xs text-[var(--ui-muted-foreground)]">
               {copy.settingsSubtitle}
-            </DialogDescription>
+            </p>
           </div>
-          <DialogClose
-            aria-label="关闭偏好设置"
-            className="arbok-no-drag gap-1.5 px-3"
-          >
-            <XIcon className="size-4" aria-hidden="true" />
-            <span className="text-xs">{copy.settingsClose}</span>
-          </DialogClose>
         </div>
-
-        <Tabs
-          orientation="vertical"
-          value={activeTab}
-          onValueChange={(val) => {
-            if (val) onActiveTabChange(val);
-          }}
-          className="arbok-settings-tabs"
+        <Button
+          aria-label="关闭偏好设置"
+          className="arbok-no-drag gap-1.5 px-3"
+          onClick={onClose}
         >
+          <XIcon className="size-4" aria-hidden="true" />
+          <span className="text-xs">{copy.settingsClose}</span>
+        </Button>
+      </div>
+
+      <Tabs
+        orientation="vertical"
+        value={activeTab}
+        onValueChange={(val) => {
+          if (val) onActiveTabChange(val);
+        }}
+        className="arbok-settings-tabs"
+      >
           <TabsList aria-label="设置分类">
             <TabsTab value="subtitles">
               <CaptionsIcon className="arbok-tab-icon size-4 shrink-0" aria-hidden="true" />
@@ -3618,8 +3618,7 @@ export function SettingsDialog({
               );
             })()}
           </TabsPanel>
-        </Tabs>
-      </DialogContent>
-    </Dialog>
+      </Tabs>
+    </section>
   );
 }

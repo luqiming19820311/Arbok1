@@ -192,6 +192,8 @@ interface ImmersivePlayerProps {
   pipActive?: boolean;
   pipMode?: "none" | "desktop" | "document" | "floating";
   docPipContainer?: HTMLElement | null;
+  chromeHidden?: boolean;
+  onReturnToPlayer?: () => void;
   onTogglePip?: (enabled?: boolean) => void;
   onPauseDownload?: (epId: string) => void;
   onResumeDownload?: (epId: string) => void;
@@ -358,6 +360,8 @@ export function ImmersivePlayer({
   pipActive = false,
   pipMode = "none",
   docPipContainer = null,
+  chromeHidden = false,
+  onReturnToPlayer,
   onTogglePip,
   onPauseDownload,
   onResumeDownload,
@@ -908,19 +912,28 @@ export function ImmersivePlayer({
         const rightSize = layout[1] ?? 36;
         setRightPanelCollapsed(rightSize <= 0.5);
       }}
-      className="arbok-resizable flex h-full w-full min-h-0 flex-1"
+      className={
+        chromeHidden
+          ? "arbok-resizable pointer-events-none flex h-full w-full min-h-0 flex-1 border-0 bg-transparent"
+          : "arbok-resizable flex h-full w-full min-h-0 flex-1"
+      }
     >
       <ResizablePanel
         id="player-stage"
         defaultSize={64}
         minSize={30}
-        className="flex h-full flex-col bg-[var(--ui-background)]"
+        className={
+          chromeHidden
+            ? "pointer-events-none flex h-full flex-col bg-transparent"
+            : "flex h-full flex-col bg-[var(--ui-background)]"
+        }
       >
-        <div
-          className={`arbok-drag-region flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] pr-4 ${
-            sidebarCollapsed ? "pl-20" : "pl-4"
-          }`}
-        >
+        {!chromeHidden && (
+          <div
+            className={`arbok-drag-region flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] pr-4 ${
+              sidebarCollapsed ? "pl-20" : "pl-4"
+            }`}
+          >
           <div className="flex items-center gap-1.5">
             {sidebarCollapsed && (
               <Button
@@ -991,11 +1004,28 @@ export function ImmersivePlayer({
               </Button>
             )}
           </div>
-        </div>
+          </div>
+        )}
 
-        <ScrollArea className="arbok-scroll min-h-0 flex-1">
-          <ScrollAreaViewport role="region" aria-label="媒体播放区">
-            <ScrollAreaContent className="flex w-full flex-col justify-center px-5 py-4">
+        <ScrollArea
+          className={
+            chromeHidden
+              ? "arbok-scroll pointer-events-none min-h-0 flex-1 border-0 bg-transparent"
+              : "arbok-scroll min-h-0 flex-1"
+          }
+        >
+          <ScrollAreaViewport
+            role="region"
+            aria-label="媒体播放区"
+            className={chromeHidden ? "pointer-events-none" : undefined}
+          >
+            <ScrollAreaContent
+              className={
+                chromeHidden
+                  ? "pointer-events-none flex w-full flex-col justify-center p-0"
+                  : "flex w-full flex-col justify-center px-5 py-4"
+              }
+            >
               {showVideo ? (
                 (() => {
                   const isPip = pipActive && pipMode !== "none";
@@ -1008,15 +1038,18 @@ export function ImmersivePlayer({
 
                   const videoStageNode = (
                     <div
+                      key="persistent-video-stage"
                       ref={stageContainerRef}
                       data-testid={isPip ? "pip-stage" : "video-stage"}
                       className={
                         pipMode === "desktop" && pipActive
-                          ? "fixed inset-0 z-50 flex h-screen w-screen items-center justify-center bg-[#18181b] p-2.5"
+                          ? "pointer-events-auto fixed inset-0 z-50 flex h-screen w-screen items-center justify-center bg-[#18181b] p-2.5"
                           : pipMode === "document" && pipActive
-                            ? "flex h-screen w-screen items-center justify-center bg-[#18181b] p-2"
+                            ? "pointer-events-auto flex h-screen w-screen items-center justify-center bg-[#18181b] p-2"
                             : pipMode === "floating" && pipActive
-                              ? "fixed right-5 bottom-5 z-[70] w-[440px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#18181b] p-1.5 shadow-2xl ring-1 ring-white/15"
+                              ? `pointer-events-auto fixed right-5 ${
+                                  chromeHidden ? "bottom-[84px]" : "bottom-5"
+                                } z-[70] w-[420px] max-w-[calc(100vw-2rem)] rounded-2xl bg-[#18181b] p-1.5 shadow-2xl ring-1 ring-white/15`
                               : "flex w-full flex-col items-center"
                       }
                       style={
@@ -1149,6 +1182,16 @@ export function ImmersivePlayer({
                                       : subtitleMode === "orig"
                                         ? "原"
                                         : "关"}
+                                </Button>
+                              )}
+                              {chromeHidden && onReturnToPlayer && (
+                                <Button
+                                  aria-label="回到播放页"
+                                  title="回到播放页"
+                                  className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/20"
+                                  onClick={onReturnToPlayer}
+                                >
+                                  <Maximize2Icon className="size-3" aria-hidden="true" />
                                 </Button>
                               )}
                               <Button
@@ -1368,7 +1411,7 @@ export function ImmersivePlayer({
 
                   return (
                     <>
-                      {pipActive && pipMode === "floating" && (
+                      {!chromeHidden && pipActive && pipMode === "floating" && (
                         <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-[var(--ui-border)] bg-[var(--arbok-surface)] p-6 text-center">
                           <PictureInPicture2Icon
                             className="size-8 text-[var(--arbok-accent-text)]"
@@ -1385,11 +1428,7 @@ export function ImmersivePlayer({
                           </Button>
                         </div>
                       )}
-                      {pipActive &&
-                      pipMode === "floating" &&
-                      typeof document !== "undefined"
-                        ? createPortal(videoStageNode, document.body)
-                        : videoStageNode}
+                      {videoStageNode}
                     </>
                   );
                 })()
@@ -1481,6 +1520,8 @@ export function ImmersivePlayer({
                 </div>
               )}
 
+              {!chromeHidden && (
+                <div>
               {isDemoPlaceholder && (
                 <div
                   role="status"
@@ -1865,23 +1906,30 @@ export function ImmersivePlayer({
                   </div>
                 )}
               </section>
+                </div>
+              )}
             </ScrollAreaContent>
           </ScrollAreaViewport>
-          <ScrollAreaScrollbar orientation="vertical">
-            <ScrollAreaThumb />
-          </ScrollAreaScrollbar>
+          {!chromeHidden && (
+            <ScrollAreaScrollbar orientation="vertical">
+              <ScrollAreaThumb />
+            </ScrollAreaScrollbar>
+          )}
         </ScrollArea>
       </ResizablePanel>
 
-      <ResizableHandle aria-label="调整播放区与阅读区宽度" />
+      {!chromeHidden && (
+        <ResizableHandle aria-label="调整播放区与阅读区宽度" />
+      )}
 
-      <ResizablePanel
-        id="player-workbench"
-        defaultSize={36}
-        minSize={24}
-        collapsible
-        className="flex h-full flex-col bg-[var(--ui-background)]"
-      >
+      {!chromeHidden && (
+        <ResizablePanel
+          id="player-workbench"
+          defaultSize={36}
+          minSize={24}
+          collapsible
+          className="flex h-full flex-col bg-[var(--ui-background)]"
+        >
         <Tabs
           value={rightTab}
           onValueChange={(next) => {
@@ -2759,6 +2807,7 @@ export function ImmersivePlayer({
           </TabsPanel>
         </Tabs>
       </ResizablePanel>
+      )}
     </Resizable>
   );
 }
