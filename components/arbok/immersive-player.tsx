@@ -80,8 +80,14 @@ import {
   Volume2Icon,
   XIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import {
+  computePlayerPanelMinPx,
+  DEFAULT_PLAYER_STAGE_MIN_PX,
+  DEFAULT_WORKBENCH_MIN_PX,
+  shouldCancelWorkbenchDrag,
+} from "@/lib/arbok/player-layout";
 import {
   GUIDE_TEMPLATE_PRESETS,
   TRANSLATION_PAIR_PRESETS,
@@ -424,11 +430,75 @@ export function ImmersivePlayer({
   }>({ x: 0, y: 0 });
   const [resizableController] = useState(() => createResizableController());
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
+  const [panelMinPx, setPanelMinPx] = useState({
+    leftMinPx: DEFAULT_PLAYER_STAGE_MIN_PX,
+    rightMinPx: DEFAULT_WORKBENCH_MIN_PX,
+  });
   const activeRowRef = useRef<HTMLDivElement | null>(null);
   const subViewportRef = useRef<HTMLDivElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const videoBoxRef = useRef<HTMLDivElement | null>(null);
   const subtitleOverlayRef = useRef<HTMLDivElement | null>(null);
+  const resizableContainerRef = useRef<HTMLDivElement | null>(null);
+  const controlsLeftRef = useRef<HTMLDivElement | null>(null);
+  const controlsCenterRef = useRef<HTMLDivElement | null>(null);
+  const controlsRightRef = useRef<HTMLDivElement | null>(null);
+  const rightTabsListRef = useRef<HTMLDivElement | null>(null);
+  const rightActionsRef = useRef<HTMLDivElement | null>(null);
+
+  const syncPanelMinBounds = useCallback(() => {
+    const containerWidth =
+      resizableContainerRef.current?.getBoundingClientRect().width ?? 0;
+
+    const leftW = controlsLeftRef.current?.scrollWidth ?? 0;
+    const centerW = controlsCenterRef.current?.scrollWidth ?? 0;
+    const rightW = controlsRightRef.current?.scrollWidth ?? 0;
+    const measuredLeftPx =
+      leftW > 0 && centerW > 0 && rightW > 0
+        ? Math.ceil(leftW + centerW + rightW + 20 + 40 + 8)
+        : DEFAULT_PLAYER_STAGE_MIN_PX;
+
+    const tabsW = rightTabsListRef.current?.scrollWidth ?? 0;
+    const actionsW = rightActionsRef.current?.scrollWidth ?? 0;
+    const measuredRightPx =
+      tabsW > 0 && actionsW > 0
+        ? Math.ceil(tabsW + actionsW + 24 + 12)
+        : DEFAULT_WORKBENCH_MIN_PX;
+
+    const next = computePlayerPanelMinPx({
+      containerWidth,
+      leftRequiredPx: measuredLeftPx,
+      rightRequiredPx: measuredRightPx,
+    });
+    setPanelMinPx((prev) =>
+      prev.leftMinPx === next.leftMinPx && prev.rightMinPx === next.rightMinPx
+        ? prev
+        : next
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    syncPanelMinBounds();
+  }, [
+    syncPanelMinBounds,
+    chromeHidden,
+    rightPanelCollapsed,
+    episode.mediaType,
+    episode.platform,
+    episode.isOffline,
+    downloadJob?.status,
+    notes.length,
+  ]);
+
+  useEffect(() => {
+    const el = resizableContainerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      syncPanelMinBounds();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [syncPanelMinBounds]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -908,28 +978,47 @@ export function ImmersivePlayer({
     asrJob?.status === "transcribing";
 
   return (
-    <Resizable
-      controller={resizableController}
-      onLayoutChange={(layout) => {
-        const rightSize = layout[1] ?? 36;
-        setRightPanelCollapsed(rightSize <= 0.5);
-      }}
+    <div
+      ref={resizableContainerRef}
       className={
         chromeHidden
-          ? "arbok-resizable pointer-events-none flex h-full w-full min-h-0 flex-1 border-0 bg-transparent"
-          : "arbok-resizable flex h-full w-full min-h-0 flex-1"
+          ? "pointer-events-none flex h-full w-full min-h-0 flex-1"
+          : "flex h-full w-full min-h-0 flex-1"
       }
     >
-      <ResizablePanel
-        id="player-stage"
-        defaultSize={64}
-        minSize={30}
+      <Resizable
+        controller={resizableController}
+        onLayoutChange={(layout, details) => {
+          if (
+            shouldCancelWorkbenchDrag(
+              layout,
+              details.reason,
+              rightPanelCollapsed
+            )
+          ) {
+            details.cancel();
+            return;
+          }
+          const rightSize = layout[1] ?? 36;
+          setRightPanelCollapsed(rightSize <= 0.5);
+        }}
         className={
           chromeHidden
-            ? "pointer-events-none flex h-full flex-col bg-transparent"
-            : "flex h-full flex-col bg-[var(--ui-background)]"
+            ? "arbok-resizable pointer-events-none flex h-full w-full min-h-0 flex-1 border-0 bg-transparent"
+            : "arbok-resizable flex h-full w-full min-h-0 flex-1"
         }
       >
+        <ResizablePanel
+          id="player-stage"
+          defaultSize={64}
+          minSize={`${panelMinPx.leftMinPx}px`}
+          data-min-px={panelMinPx.leftMinPx}
+          className={
+            chromeHidden
+              ? "pointer-events-none flex h-full flex-col bg-transparent"
+              : "flex h-full flex-col bg-[var(--ui-background)]"
+          }
+        >
         {!chromeHidden && (
           <div
             className={`arbok-drag-region flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] pr-4 ${
@@ -947,7 +1036,7 @@ export function ImmersivePlayer({
               </Button>
             )}
             <Button
-              className="border-transparent bg-transparent"
+              className="shrink-0 whitespace-nowrap border-transparent bg-transparent"
               onClick={onBack}
             >
               <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
@@ -1325,7 +1414,7 @@ export function ImmersivePlayer({
                                 setDragSubtitlePos(null);
                                 onSubtitleOverlayPosChange?.(50, 84);
                               }}
-                              className={`pointer-events-auto absolute z-20 max-w-[92%] touch-none select-none text-center text-white antialiased transition-shadow ${overlayStyleClass} ${fontClass} ${
+                              className={`pointer-events-auto absolute z-20 w-max max-w-[92%] touch-none select-none text-center text-white antialiased transition-shadow ${overlayStyleClass} ${fontClass} ${
                                 isDraggingSubtitle
                                   ? "cursor-grabbing ring-2 ring-sky-400/85"
                                   : "cursor-grab hover:ring-1 hover:ring-white/45"
@@ -1600,8 +1689,14 @@ export function ImmersivePlayer({
                 </div>
               </div>
 
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
-                <div className="flex flex-wrap items-center gap-2">
+              <div
+                data-testid="player-controls-bar"
+                className="mt-4 flex flex-nowrap items-center justify-between gap-x-2.5 overflow-x-auto"
+              >
+                <div
+                  ref={controlsLeftRef}
+                  className="flex shrink-0 flex-nowrap items-center gap-2"
+                >
                   <Select
                     items={SPEED_OPTIONS}
                     value={String(playbackRate)}
@@ -1630,6 +1725,7 @@ export function ImmersivePlayer({
                     <>
                       <Toggle
                         pressed={audioOnly}
+                        className="shrink-0 whitespace-nowrap"
                         onPressedChange={onAudioOnlyChange}
                       >
                         <ToggleIcon>
@@ -1645,7 +1741,7 @@ export function ImmersivePlayer({
                         }}
                       >
                         <SelectLabel className="sr-only">视频清晰度</SelectLabel>
-                        <SelectTrigger className="w-[82px] shrink-0">
+                        <SelectTrigger className="w-[78px] shrink-0">
                           <SelectValue />
                           <ChevronDownIcon className="size-3.5" aria-hidden="true" />
                         </SelectTrigger>
@@ -1662,16 +1758,19 @@ export function ImmersivePlayer({
                       </Select>
                     </>
                   ) : (
-                    <span className="rounded bg-[var(--ui-muted)] px-2 py-1 text-xs text-[var(--ui-muted-foreground)]">
+                    <span className="shrink-0 whitespace-nowrap rounded bg-[var(--ui-muted)] px-2 py-1 text-xs text-[var(--ui-muted-foreground)]">
                       {episode.platform === "local" ? "本地离线音频" : "纯音频播客流"}
                     </span>
                   )}
                 </div>
 
-                <div className="flex items-center gap-2.5">
+                <div
+                  ref={controlsCenterRef}
+                  className="flex shrink-0 flex-nowrap items-center gap-2"
+                >
                   <Button
                     aria-label="快退 15 秒"
-                    className="size-9 rounded-full"
+                    className="size-9 shrink-0 rounded-full"
                     onClick={() => onSkip(-15)}
                   >
                     <RotateCcwIcon className="size-4" aria-hidden="true" />
@@ -1679,7 +1778,7 @@ export function ImmersivePlayer({
                   <Button
                     data-variant="solid"
                     aria-label={isPlaying ? "暂停播放" : "开始播放"}
-                    className="size-11 rounded-full shadow-md"
+                    className="size-11 shrink-0 rounded-full shadow-md"
                     onClick={onTogglePlay}
                   >
                     {isPlaying ? (
@@ -1690,16 +1789,20 @@ export function ImmersivePlayer({
                   </Button>
                   <Button
                     aria-label="快进 15 秒"
-                    className="size-9 rounded-full"
+                    className="size-9 shrink-0 rounded-full"
                     onClick={() => onSkip(15)}
                   >
                     <RotateCwIcon className="size-4" aria-hidden="true" />
                   </Button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div
+                  ref={controlsRightRef}
+                  className="flex shrink-0 flex-nowrap items-center gap-2"
+                >
                   <Toggle
                     pressed={ttsDubbingEnabled}
+                    className="shrink-0 whitespace-nowrap"
                     onPressedChange={onTtsDubbingChange}
                   >
                     <ToggleIcon>
@@ -1708,12 +1811,12 @@ export function ImmersivePlayer({
                     <span>播报 TTS</span>
                   </Toggle>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <Volume2Icon
                       className="size-3.5 shrink-0 text-[var(--ui-muted-foreground)]"
                       aria-hidden="true"
                     />
-                    <div className="w-24 shrink-0">
+                    <div className="w-20 shrink-0">
                       <Slider
                         className="arbok-compact-slider"
                         min={0}
@@ -1757,7 +1860,7 @@ export function ImmersivePlayer({
                   (downloadJob.status === "downloading" ||
                     downloadJob.status === "queued" ||
                     downloadJob.status === "paused") ? (
-                    <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--ui-border)] bg-[var(--arbok-surface)] px-2 py-1 text-xs">
+                    <div className="inline-flex shrink-0 flex-nowrap items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--ui-border)] bg-[var(--arbok-surface)] px-2 py-1 text-xs">
                       <span className="tabular-nums font-medium text-[var(--ui-foreground)]">
                         {downloadJob.status === "paused"
                           ? `已暂停 ${downloadJob.progress}%`
@@ -1768,7 +1871,7 @@ export function ImmersivePlayer({
                       {downloadJob.status === "paused" ? (
                         <Button
                           aria-label="继续当前离线下载"
-                          className="h-6 px-1.5 text-[11px]"
+                          className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[11px]"
                           onClick={() => onResumeDownload?.(episode.id)}
                         >
                           继续
@@ -1776,7 +1879,7 @@ export function ImmersivePlayer({
                       ) : (
                         <Button
                           aria-label="暂停当前离线下载"
-                          className="h-6 px-1.5 text-[11px]"
+                          className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[11px]"
                           onClick={() => onPauseDownload?.(episode.id)}
                         >
                           暂停
@@ -1784,7 +1887,7 @@ export function ImmersivePlayer({
                       )}
                       <Button
                         aria-label="取消当前离线下载"
-                        className="h-6 px-1.5 text-[11px]"
+                        className="h-6 shrink-0 whitespace-nowrap px-1.5 text-[11px]"
                         onClick={() => onCancelDownload?.(episode.id)}
                       >
                         取消
@@ -1794,6 +1897,7 @@ export function ImmersivePlayer({
                     <Toggle
                       pressed={episode.isOffline}
                       disabled={episode.platform === "local"}
+                      className="shrink-0 whitespace-nowrap"
                       onPressedChange={() => onToggleOffline(episode.id)}
                     >
                       <ToggleIcon>
@@ -1928,7 +2032,8 @@ export function ImmersivePlayer({
         <ResizablePanel
           id="player-workbench"
           defaultSize={36}
-          minSize={24}
+          minSize={`${panelMinPx.rightMinPx}px`}
+          data-min-px={panelMinPx.rightMinPx}
           collapsible
           className="flex h-full flex-col bg-[var(--ui-background)]"
         >
@@ -1946,18 +2051,53 @@ export function ImmersivePlayer({
           }}
           className="flex h-full min-h-0 flex-1 flex-col"
         >
-          <div className="arbok-drag-region flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--ui-border)] px-4">
-            <TabsList aria-label="单集阅读工作台" className="border-b-0">
-              <TabsTab value="subtitles">字幕</TabsTab>
-              <TabsTab value="guide">AI 导读</TabsTab>
-              <TabsTab value="chat">AI 问答</TabsTab>
-              <TabsTab value="notes">
-                {notes.length > 0 ? `笔记 (${notes.length})` : "笔记"}
-              </TabsTab>
-            </TabsList>
+          <div
+            data-testid="player-workbench-header"
+            className="arbok-drag-region flex h-12 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--ui-border)] px-3"
+          >
+            <div
+              ref={rightTabsListRef}
+              className="flex shrink-0 flex-nowrap items-center"
+            >
+              <TabsList
+                aria-label="单集阅读工作台"
+                className="shrink-0 flex-nowrap border-b-0"
+              >
+                <TabsTab
+                  value="subtitles"
+                  className="shrink-0 whitespace-nowrap px-2.5"
+                >
+                  字幕
+                </TabsTab>
+                <TabsTab
+                  value="guide"
+                  className="shrink-0 whitespace-nowrap px-2.5"
+                >
+                  AI 导读
+                </TabsTab>
+                <TabsTab
+                  value="chat"
+                  className="shrink-0 whitespace-nowrap px-2.5"
+                >
+                  AI 问答
+                </TabsTab>
+                <TabsTab
+                  value="notes"
+                  className="shrink-0 whitespace-nowrap px-2.5"
+                >
+                  {notes.length > 0 ? `笔记 (${notes.length})` : "笔记"}
+                </TabsTab>
+              </TabsList>
+            </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
-              <Button onClick={onOpenExport}>
+            <div
+              ref={rightActionsRef}
+              className="flex shrink-0 flex-nowrap items-center gap-1.5"
+            >
+              <Button
+                className="shrink-0 whitespace-nowrap"
+                onClick={onOpenExport}
+              >
                 <ShareIcon className="size-3.5" aria-hidden="true" />
                 <span>导出 MD</span>
               </Button>
@@ -2812,6 +2952,7 @@ export function ImmersivePlayer({
         </Tabs>
       </ResizablePanel>
       )}
-    </Resizable>
+      </Resizable>
+    </div>
   );
 }

@@ -192,10 +192,65 @@ function hasForeignSubtitleText(segments: TranscriptSegment[]): boolean {
   return foreignCount >= 16 && zhCount < foreignCount * 0.25;
 }
 
-export function ArbokApp() {
+export interface ArbokInitialData {
+  subscriptions?: Subscription[];
+  episodes?: Episode[];
+  notes?: EpisodeNote[];
+  settings?: Partial<AppSettings>;
+  playQueue?: string[];
+  downloadJobs?: OfflineDownloadJob[];
+}
+
+function normalizeAppSettings(raw?: Partial<AppSettings>): AppSettings {
+  const merged = migrateLegacyCloudTtsSettings(
+    migrateLegacyCloudAsrSettings({
+      ...DEFAULT_APP_SETTINGS,
+      ...(raw ?? {}),
+    })
+  );
+  // Migrate legacy removed xiaomi-mimo-cn and old Qwen compatible-mode TTS URLs.
+  if ((merged.cloudTtsProvider as string) === "xiaomi-mimo-cn") {
+    merged.cloudTtsProvider = "xiaomi-mimo";
+    merged.cloudTtsBaseUrl = "https://token-plan-cn.xiaomimimo.com/v1";
+  }
+  if (
+    merged.cloudTtsProvider === "qwen-tts" &&
+    merged.cloudTtsBaseUrl?.includes("dashscope.aliyuncs.com/compatible-mode")
+  ) {
+    merged.cloudTtsBaseUrl =
+      "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+  }
+  return merged;
+}
+
+function pickInitialEpisodeId(list: Episode[]): string {
+  const firstReal = list.find((e) => !isDemoPlaceholder(e));
+  return firstReal?.id ?? list[0]?.id ?? "";
+}
+
+export function ArbokApp({
+  initialData,
+}: {
+  initialData?: ArbokInitialData;
+} = {}) {
   const [toaster] = useState(() => createToaster());
 
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const initialSettings = normalizeAppSettings(initialData?.settings);
+  const initialSubscriptions =
+    initialData?.subscriptions ?? INITIAL_SUBSCRIPTIONS;
+  const initialEpisodes =
+    initialData?.episodes && initialData.episodes.length > 0
+      ? initialData.episodes
+      : INITIAL_EPISODES;
+  const initialNotes = initialData?.notes ?? INITIAL_NOTES;
+  const initialPlayQueue = initialData?.playQueue ?? [];
+  const initialDownloadJobs = initialData?.downloadJobs ?? [];
+  const initialCurrentEpId = pickInitialEpisodeId(initialEpisodes);
+  const initialCurrentEpisode =
+    initialEpisodes.find((ep) => ep.id === initialCurrentEpId) ??
+    initialEpisodes[0];
+
+  const [settings, setSettings] = useState<AppSettings>(() => initialSettings);
   const [keyStatus, setKeyStatus] = useState<KeychainStatus>(
     INITIAL_KEYCHAIN_STATUS
   );
@@ -224,19 +279,21 @@ export function ArbokApp() {
   const [viewMode, setViewMode] = useState<"list" | "player" | "settings">("list");
 
   const [subscriptions, setSubscriptions] = useState<Subscription[]>(
-    INITIAL_SUBSCRIPTIONS
+    () => initialSubscriptions
   );
   const [recommendedShows, setRecommendedShows] = useState<RecommendedShow[]>(
     INITIAL_RECOMMENDED_SHOWS
   );
   const [subscribingRecId, setSubscribingRecId] = useState<string | null>(null);
-  const [episodes, setEpisodes] = useState<Episode[]>(INITIAL_EPISODES);
-  const [notes, setNotes] = useState<EpisodeNote[]>(INITIAL_NOTES);
+  const [episodes, setEpisodes] = useState<Episode[]>(() => initialEpisodes);
+  const [notes, setNotes] = useState<EpisodeNote[]>(() => initialNotes);
   const [directory, setDirectory] = useState<PodcastDirectoryItem[]>(
     INITIAL_PODCAST_DIRECTORY
   );
 
-  const [currentEpId, setCurrentEpId] = useState<string>(INITIAL_EPISODES[0].id);
+  const [currentEpId, setCurrentEpId] = useState<string>(
+    () => initialCurrentEpId
+  );
   const hydrated = useSyncExternalStore(
     () => () => {},
     () => true,
@@ -261,7 +318,9 @@ export function ArbokApp() {
     null
   );
   const [rightTab, setRightTab] = useState<RightWorkbenchTab>("subtitles");
-  const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>("bilingual");
+  const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>(
+    () => initialSettings.subtitleDisplayMode ?? "bilingual"
+  );
   const [autoScroll, setAutoScroll] = useState(true);
   const [ttsDubbingEnabled, setTtsDubbingEnabled] = useState(false);
   const [ttsDubbingStatus, setTtsDubbingStatus] = useState<
@@ -288,11 +347,13 @@ export function ArbokApp() {
 
   const [cacheUsedMb, setCacheUsedMb] = useState(412);
   const [storageUsage, setStorageUsage] = useState<StorageUsage | null>(null);
-  const [downloadJobs, setDownloadJobs] = useState<OfflineDownloadJob[]>([]);
+  const [downloadJobs, setDownloadJobs] = useState<OfflineDownloadJob[]>(
+    () => initialDownloadJobs
+  );
   const [asrModelDownloads, setAsrModelDownloads] = useState<
     Record<string, LocalModelDownloadState>
   >({});
-  const [playQueue, setPlayQueue] = useState<string[]>([]);
+  const [playQueue, setPlayQueue] = useState<string[]>(() => initialPlayQueue);
   const [remoteSearchResult, setRemoteSearchResult] = useState<{
     query: string;
     hits: GlobalSearchHit[];
@@ -344,8 +405,8 @@ export function ArbokApp() {
   const ttsSessionRef = useRef<number>(0);
   const ttsRequestSeqRef = useRef<number>(0);
   const latestVideoSegIdxRef = useRef<number>(-1);
-  const latestEpisodeRef = useRef<Episode>(INITIAL_EPISODES[0]);
-  const latestSettingsRef = useRef<AppSettings>(DEFAULT_APP_SETTINGS);
+  const latestEpisodeRef = useRef<Episode>(initialCurrentEpisode);
+  const latestSettingsRef = useRef<AppSettings>(initialSettings);
   const latestVolumeRef = useRef<number>(0.9);
 
   const systemPrefersDark = useSyncExternalStore(
@@ -393,7 +454,7 @@ export function ArbokApp() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!data || cancelled) return;
-        if (Array.isArray(data.subscriptions) && data.subscriptions.length > 0) {
+        if (Array.isArray(data.subscriptions)) {
           setSubscriptions(data.subscriptions);
         }
         if (Array.isArray(data.episodes) && data.episodes.length > 0) {
@@ -409,24 +470,7 @@ export function ArbokApp() {
         }
         if (Array.isArray(data.notes)) setNotes(data.notes);
         if (data.settings) {
-          const merged = migrateLegacyCloudTtsSettings(
-            migrateLegacyCloudAsrSettings({
-              ...DEFAULT_APP_SETTINGS,
-              ...data.settings,
-            })
-          );
-          // Migrate legacy removed xiaomi-mimo-cn and old Qwen compatible-mode TTS URLs.
-          if ((merged.cloudTtsProvider as string) === "xiaomi-mimo-cn") {
-            merged.cloudTtsProvider = "xiaomi-mimo";
-            merged.cloudTtsBaseUrl = "https://token-plan-cn.xiaomimimo.com/v1";
-          }
-          if (
-            merged.cloudTtsProvider === "qwen-tts" &&
-            merged.cloudTtsBaseUrl?.includes("dashscope.aliyuncs.com/compatible-mode")
-          ) {
-            merged.cloudTtsBaseUrl =
-              "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
-          }
+          const merged = normalizeAppSettings(data.settings);
           setSettings(merged);
           if (merged.subtitleDisplayMode) {
             setSubtitleMode(merged.subtitleDisplayMode);
