@@ -9,8 +9,10 @@ import {
   deleteNoteById,
   getAppSettings,
   getEpisodeById,
+  getPlayQueue,
   listEpisodes,
   listNotes,
+  listSubscriptions,
   saveAiGuide,
   saveAppSettings,
   saveSegmentTranslations,
@@ -129,4 +131,35 @@ test("SQLite persists episode starred (favorites) status across restarts", () =>
 
   const unstarredReload = getEpisodeById("ep-yt-1")!;
   expect(unstarredReload.isStarred).toBe(false);
+});
+
+function assertRscPlainObjects(value: unknown, pathLabel = "root"): void {
+  if (value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) =>
+      assertRscPlainObjects(item, `${pathLabel}[${idx}]`)
+    );
+    return;
+  }
+  const proto = Object.getPrototypeOf(value);
+  expect(
+    proto,
+    `${pathLabel} must be a plain Object (not null-prototype SQLite row)`
+  ).toBe(Object.prototype);
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    assertRscPlainObjects(v, `${pathLabel}.${k}`);
+  }
+}
+
+test("all bootstrap DB queries return RSC-serializable plain objects without null prototypes", () => {
+  const payload = {
+    subscriptions: listSubscriptions(),
+    episodes: listEpisodes(),
+    notes: listNotes(),
+    settings: getAppSettings(),
+    playQueue: getPlayQueue(),
+  };
+
+  expect(payload.episodes.some((ep) => ep.chat.length > 0)).toBe(true);
+  assertRscPlainObjects(payload, "initialData");
 });

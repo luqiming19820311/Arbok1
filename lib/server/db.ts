@@ -542,7 +542,11 @@ function loadChatForEpisode(db: DatabaseSync, episodeId: string): ChatMessage[] 
     content: string;
   }>;
 
-  return rows;
+  return rows.map((r) => ({
+    id: String(r.id),
+    role: r.role,
+    content: String(r.content),
+  }));
 }
 
 function derivePublishedAtMs(
