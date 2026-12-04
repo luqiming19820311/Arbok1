@@ -45,6 +45,9 @@ export interface UiCopy {
   showRecs: string;
   keepOrigNames: string;
   keepOrigNamesDesc: string;
+  foreignShowNameLabel: string;
+  foreignShowKeepOriginal: string;
+  foreignShowTranslateZh: string;
   autoPlayNext: string;
   autoPlayNextDesc: string;
   homeContinue: string;
@@ -86,6 +89,9 @@ const COPY_TABLE: Record<ResolvedUiLocale, UiCopy> = {
     showRecs: "在侧栏显示 Arbok 推荐",
     keepOrigNames: "外文节目名不翻译",
     keepOrigNamesDesc: "侧栏和订阅列表保留原名，如 Lenny's Podcast。自己改过的名字不受影响。",
+    foreignShowNameLabel: "外文节目名",
+    foreignShowKeepOriginal: "保留原名",
+    foreignShowTranslateZh: "译为中文",
     autoPlayNext: "自动连播下一集",
     autoPlayNextDesc: "当前单集播放完毕后自动续播列表中的下一条内容",
     homeContinue: "接下来听",
@@ -125,6 +131,9 @@ const COPY_TABLE: Record<ResolvedUiLocale, UiCopy> = {
     showRecs: "在側欄顯示 Arbok 推薦",
     keepOrigNames: "外文節目名不翻譯",
     keepOrigNamesDesc: "側欄和訂閱列表保留原名，如 Lenny's Podcast。自己改過的名字不受影響。",
+    foreignShowNameLabel: "外文節目名",
+    foreignShowKeepOriginal: "保留原名",
+    foreignShowTranslateZh: "譯為中文",
     autoPlayNext: "自動連播下一集",
     autoPlayNextDesc: "目前單集播放完畢後自動續播清單中的下一條內容",
     homeContinue: "接下來聽",
@@ -164,6 +173,9 @@ const COPY_TABLE: Record<ResolvedUiLocale, UiCopy> = {
     showRecs: "Show Arbok recommendations in sidebar",
     keepOrigNames: "Keep original foreign show names",
     keepOrigNamesDesc: "Keep original titles like Lenny's Podcast in the sidebar and lists. Custom renames are unaffected.",
+    foreignShowNameLabel: "Foreign Show Names",
+    foreignShowKeepOriginal: "Keep Original",
+    foreignShowTranslateZh: "Translate to Chinese",
     autoPlayNext: "Auto-play next episode",
     autoPlayNextDesc: "Automatically continue playing the next episode in the list when finished",
     homeContinue: "Up Next",
@@ -203,6 +215,9 @@ const COPY_TABLE: Record<ResolvedUiLocale, UiCopy> = {
     showRecs: "サイドバーに Arbok おすすめを表示",
     keepOrigNames: "外国語の番組名を翻訳しない",
     keepOrigNamesDesc: "Lenny's Podcast などの原題をそのまま表示します。手動で変更した名前は維持されます。",
+    foreignShowNameLabel: "外国語の番組名",
+    foreignShowKeepOriginal: "原題のまま",
+    foreignShowTranslateZh: "中国語に翻訳",
     autoPlayNext: "次のエピソードを自動再生",
     autoPlayNextDesc: "現在のエピソード終了後にリストの次の項目を自動で再生します",
     homeContinue: "次に聴く",

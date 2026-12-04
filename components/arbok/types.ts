@@ -143,6 +143,33 @@ export interface LocalAsrModel {
   companionDownloadUrl?: string;
   installed: boolean;
   localPath?: string;
+  isExternal?: boolean;
+  externalSource?: string;
+}
+
+export interface ForcedAlignerStatus {
+  enabled: boolean;
+  installed: boolean;
+  status: "idle" | "downloading" | "ready" | "error";
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  modelName: string;
+  sizeLabel: string;
+  localPath?: string;
+  error?: string;
+}
+
+export interface RefineJobState {
+  episodeId: string;
+  status: "idle" | "running" | "paused" | "done" | "error";
+  completedScenes: number;
+  totalScenes: number;
+  percent: number;
+  refinedLines: number;
+  stage?: "rewrite" | "review" | "revise" | "consistency";
+  error?: string;
+  updatedAt: number;
 }
 
 export interface LocalModelDownloadState {
@@ -202,12 +229,16 @@ export interface AppSettings {
   llmGuideProvider: LlmProviderId | "default";
   llmTranslateProvider: LlmProviderId | "default";
   translationStyle: "fast" | "refined";
+  refineConcurrency?: number;
+  refineThinking?: "off" | "auto" | "high";
   localAiConfigs?: Partial<Record<LocalAiProviderId, LocalAiCliConfig>>;
   asrEngine: AsrEngine;
   cloudAsrProvider: CloudAsrProviderId;
   cloudAsrBaseUrl: string;
   cloudAsrModel: string;
   localAsrModelId: string;
+  asrAlign?: boolean;
+  dismissedExternalModels?: string[];
   guideTemplate: GuideTemplateId;
   customGuidePrompt: string;
   translationPair: TranslationPairId;
@@ -256,6 +287,7 @@ export interface Subscription {
   shortLabel: string;
   playbackRate?: number;
   folderId?: string | null;
+  userRenamed?: boolean;
 }
 
 export interface RecommendedShow {
@@ -269,12 +301,26 @@ export interface RecommendedShow {
   subscribed: boolean;
 }
 
+export interface WordTiming {
+  s: number;
+  e: number;
+  w: string;
+  score?: number;
+}
+
 export interface TranscriptSegment {
   id: number;
   start: number;
   end: number;
   orig: string;
   zh?: string;
+  words?: WordTiming[];
+}
+
+export interface EpisodeChapter {
+  start: number;
+  title: string;
+  source?: "notes" | "ai" | "guide";
 }
 
 export interface TimelineChapter {
@@ -311,6 +357,7 @@ export interface Episode {
   platform: Platform;
   channel: string;
   title: string;
+  titleZh?: string;
   subtitle?: string;
   description?: string;
   coverUrl?: string;
@@ -335,6 +382,7 @@ export interface Episode {
   streamExpiresAt?: number;
   localFilePath?: string;
   transcript: TranscriptSegment[];
+  chapters?: EpisodeChapter[];
   guide: AiGuide | null;
   chat: ChatMessage[];
 }

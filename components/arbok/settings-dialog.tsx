@@ -99,6 +99,7 @@ import type {
   AppSettings,
   AsrEngine,
   EnvDependency,
+  ForcedAlignerStatus,
   KeychainStatus,
   LlmProviderId,
   LocalAiCliConfig,
@@ -148,6 +149,8 @@ interface SettingsDialogProps {
   localAiClis?: LocalAiCliStatus[];
   localModels: LocalAsrModel[];
   asrModelDownloads?: Record<string, LocalModelDownloadState>;
+  alignerStatus?: ForcedAlignerStatus | null;
+  onStartAlignerDownload?: () => Promise<void>;
   localTtsModels: LocalTtsModel[];
   cacheUsedMb: number;
   storageUsage?: StorageUsage | null;
@@ -262,6 +265,8 @@ export function SettingsDialog({
   localAiClis = [],
   localModels,
   asrModelDownloads = {},
+  alignerStatus = null,
+  onStartAlignerDownload,
   localTtsModels,
   cacheUsedMb,
   storageUsage,
@@ -709,9 +714,12 @@ export function SettingsDialog({
     { value: "1.5", label: "1.5×" },
   ];
 
+  const builtInLocalAsrModels = localModels.filter((m) => !m.isExternal);
+  const externalLocalAsrModels = localModels.filter((m) => Boolean(m.isExternal));
   const recommendedLocalAsr =
-    localModels.find((m) => m.id === "qwen3-asr-0.6b") ?? localModels[0];
-  const otherLocalAsrModels = localModels.filter(
+    builtInLocalAsrModels.find((m) => m.id === "qwen3-asr-0.6b") ??
+    builtInLocalAsrModels[0];
+  const otherLocalAsrModels = builtInLocalAsrModels.filter(
     (m) => m.id !== recommendedLocalAsr?.id
   );
 
@@ -1131,27 +1139,31 @@ export function SettingsDialog({
                     <span>{copy.showRecs}</span>
                   </label>
 
-                  <div className="flex flex-col gap-1">
-                    <label className="inline-flex cursor-pointer items-center gap-2.5 text-[13px] text-[var(--ui-foreground)] select-none">
-                      <Checkbox
-                        checked={Boolean(settings.keepOriginalShowNames)}
-                        onCheckedChange={(next) =>
+                  <Field className="arbok-field-row border-t border-[var(--ui-border)] pt-3">
+                    <div className="flex flex-col gap-0.5 pr-3">
+                      <FieldLabel>{copy.foreignShowNameLabel}</FieldLabel>
+                      <FieldDescription>{copy.keepOrigNamesDesc}</FieldDescription>
+                    </div>
+                    <SegmentedControl
+                      aria-label={copy.foreignShowNameLabel}
+                      value={settings.keepOriginalShowNames ? "keep" : "translate"}
+                      onValueChange={(next) => {
+                        if (next === "keep" || next === "translate") {
                           onUpdateSettings({
-                            keepOriginalShowNames: next === true,
-                          })
+                            keepOriginalShowNames: next === "keep",
+                          });
                         }
-                        className="arbok-cli-checkbox"
-                      >
-                        <CheckboxIndicator>
-                          <CheckIcon className="size-3" aria-hidden="true" />
-                        </CheckboxIndicator>
-                      </Checkbox>
-                      <span>{copy.keepOrigNames}</span>
-                    </label>
-                    <p className="pl-6.5 text-xs leading-relaxed text-[var(--ui-muted-foreground)]">
-                      {copy.keepOrigNamesDesc}
-                    </p>
-                  </div>
+                      }}
+                    >
+                      <SegmentedControlIndicator />
+                      <SegmentedControlItem value="keep">
+                        {copy.foreignShowKeepOriginal}
+                      </SegmentedControlItem>
+                      <SegmentedControlItem value="translate">
+                        {copy.foreignShowTranslateZh}
+                      </SegmentedControlItem>
+                    </SegmentedControl>
+                  </Field>
                 </div>
               </div>
 
@@ -2222,8 +2234,8 @@ export function SettingsDialog({
                         <FieldLabel>翻译方式</FieldLabel>
                         <FieldDescription>
                           {(settings.translationStyle ?? "fast") === "fast"
-                            ? "一遍翻完，最快。"
-                            : "结合上下文二次润色，译文更自然。"}
+                            ? "按播放头优先队列快速出字，支持智能成句、术语注入与翻译记忆。"
+                            : "先快速出字再后台逐段精修（重写 / 评审 / 修订），并在字幕栏展示精修进度徽标。"}
                         </FieldDescription>
                       </div>
                       <SegmentedControl
@@ -2237,7 +2249,7 @@ export function SettingsDialog({
                       >
                         <SegmentedControlIndicator />
                         <SegmentedControlItem value="fast">快速</SegmentedControlItem>
-                        <SegmentedControlItem value="refined">精翻</SegmentedControlItem>
+                        <SegmentedControlItem value="refined">边听边精修</SegmentedControlItem>
                       </SegmentedControl>
                     </Field>
                   </div>
@@ -2527,6 +2539,69 @@ export function SettingsDialog({
                     </div>
                   )}
 
+                  {externalLocalAsrModels.length > 0 && (
+                    <div className="flex flex-col gap-2" data-testid="external-asr-models">
+                      {externalLocalAsrModels.map((model) => {
+                        const isSelected = settings.localAsrModelId === model.id;
+                        return (
+                          <div
+                            key={model.id}
+                            className={`flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 ${
+                              isSelected
+                                ? "border-[var(--ui-foreground)]/45 bg-[var(--ui-muted)]/70"
+                                : "border-[var(--ui-border)] bg-[var(--arbok-surface)]"
+                            }`}
+                          >
+                            <Button
+                              aria-label={`选择本机已有模型 ${model.name}`}
+                              className="arbok-card-button min-w-0 flex-1 items-start gap-2.5 border-transparent bg-transparent p-0 hover:bg-transparent"
+                              onClick={() =>
+                                onUpdateSettings({ localAsrModelId: model.id })
+                              }
+                            >
+                              <span
+                                className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border ${
+                                  isSelected
+                                    ? "border-[var(--ui-foreground)] bg-[var(--ui-foreground)]"
+                                    : "border-[var(--ui-input)]"
+                                }`}
+                                aria-hidden="true"
+                              >
+                                {isSelected && (
+                                  <span className="size-1.5 rounded-full bg-[var(--ui-background)]" />
+                                )}
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block truncate text-[13px] font-semibold text-[var(--ui-foreground)]">
+                                  {model.name}
+                                </span>
+                                <span className="mt-0.5 block text-[11.5px] text-[var(--ui-muted-foreground)]">
+                                  {model.sizeLabel}
+                                </span>
+                              </span>
+                            </Button>
+
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              {model.externalSource && (
+                                <span className="rounded-md bg-[var(--status-warn-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-warn-fg)]">
+                                  {model.externalSource}
+                                </span>
+                              )}
+                              <Button
+                                aria-label={`移除外部模型 ${model.name}`}
+                                title="从列表隐藏该本机模型（不删除原文件）"
+                                className="size-6 border-transparent bg-transparent p-0 text-[var(--ui-muted-foreground)] hover:text-[var(--ui-foreground)]"
+                                onClick={() => onDeleteLocalModel(model.id)}
+                              >
+                                <XIcon className="size-3.5" aria-hidden="true" />
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {onRefreshLocalModels && (
                     <div>
                       <Button
@@ -2538,6 +2613,72 @@ export function SettingsDialog({
                       </Button>
                     </div>
                   )}
+
+                  <div
+                    data-testid="asr-align-card"
+                    className="flex flex-col gap-2 rounded-xl border border-[var(--ui-border)] bg-[var(--arbok-surface)] p-3.5"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold text-[var(--ui-foreground)]">
+                          时间轴精对齐
+                        </div>
+                        <p className="mt-0.5 text-[11.5px] text-[var(--ui-muted-foreground)]">
+                          {settings.asrAlign !== false
+                            ? alignerStatus?.status === "downloading"
+                              ? `正在后台下载 Qwen3 强制对齐模型（${alignerStatus.progress}% · ${formatProtectedBytes(alignerStatus.downloadedBytes)} / ${formatProtectedBytes(alignerStatus.totalBytes)}）…`
+                              : alignerStatus?.installed
+                                ? "已启用：字幕按每个词的真实发声时间断句（Qwen3 强制对齐模型已就绪）"
+                                : "已启用：字幕按每个词的真实发声时间断句"
+                            : "已关闭：仅使用默认分片时间戳断句"}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {settings.asrAlign !== false &&
+                          alignerStatus &&
+                          !alignerStatus.installed &&
+                          alignerStatus.status !== "downloading" &&
+                          onStartAlignerDownload && (
+                            <Button
+                              className="h-7 px-2.5 text-[11px]"
+                              onClick={() => void onStartAlignerDownload()}
+                            >
+                              {alignerStatus.status === "error"
+                                ? "重试下载对齐模型"
+                                : `后台下载 (${alignerStatus.sizeLabel})`}
+                            </Button>
+                          )}
+                        <Switch
+                          aria-label="时间轴精对齐"
+                          checked={settings.asrAlign !== false}
+                          onCheckedChange={(checked) => {
+                            onUpdateSettings({ asrAlign: checked });
+                            if (
+                              checked &&
+                              alignerStatus &&
+                              !alignerStatus.installed &&
+                              alignerStatus.status !== "downloading"
+                            ) {
+                              void onStartAlignerDownload?.();
+                            }
+                          }}
+                        >
+                          <SwitchThumb />
+                        </Switch>
+                      </div>
+                    </div>
+                    {settings.asrAlign !== false &&
+                      alignerStatus?.status === "downloading" && (
+                        <Progress
+                          value={alignerStatus.progress}
+                          className="arbok-compact-progress"
+                        >
+                          <ProgressTrack>
+                            <ProgressIndicator />
+                          </ProgressTrack>
+                        </Progress>
+                      )}
+                  </div>
                 </div>
               ) : (
                 <div className="flex flex-col gap-4">

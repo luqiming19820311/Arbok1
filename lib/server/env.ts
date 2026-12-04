@@ -11,7 +11,8 @@ import {
   LOCAL_AI_CLI_METADATA,
   LOCAL_ASR_MODEL_CATALOG,
 } from "@/lib/arbok/providers";
-import { getDatabasePath } from "./db";
+import { getAppSettings, getDatabasePath } from "./db";
+import { scanExternalLocalAsrModels } from "./aligner";
 
 function getBaseDataDir(): string {
   return process.env.ARBOK_DATA_DIR ?? path.join(process.cwd(), "data");
@@ -138,7 +139,7 @@ function getBinaryVersion(binPath: string, args: string[]): string {
 
 export function listLocalAsrModels(): LocalAsrModel[] {
   const dir = getModelsDir();
-  return LOCAL_ASR_MODEL_CATALOG.map((model) => {
+  const builtIn = LOCAL_ASR_MODEL_CATALOG.map((model) => {
     const candidate = path.join(/*turbopackIgnore: true*/ dir, model.filename);
     const exists =
       fs.existsSync(/*turbopackIgnore: true*/ candidate) &&
@@ -149,6 +150,14 @@ export function listLocalAsrModels(): LocalAsrModel[] {
       localPath: exists ? candidate : undefined,
     };
   });
+  let dismissed: string[] = [];
+  try {
+    dismissed = getAppSettings().dismissedExternalModels ?? [];
+  } catch {
+    dismissed = [];
+  }
+  const external = scanExternalLocalAsrModels(dismissed);
+  return [...builtIn, ...external];
 }
 
 export function inspectEnvironment(): EnvDependency[] {

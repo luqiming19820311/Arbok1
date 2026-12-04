@@ -13,6 +13,8 @@ export async function POST(
   const body = (await request.json().catch(() => ({}))) as {
     force?: boolean;
     translationPair?: TranslationPairId;
+    playheadSec?: number;
+    enableLlmProofread?: boolean;
   };
 
   const encoder = new TextEncoder();
@@ -38,6 +40,9 @@ export async function POST(
         const result = await translateEpisodeTranscript(id, {
           force: body.force,
           translationPair: body.translationPair,
+          playheadSec:
+            typeof body.playheadSec === "number" ? body.playheadSec : undefined,
+          enableLlmProofread: body.enableLlmProofread ?? true,
           signal: request.signal,
           onBatch: (batch) => {
             send({ type: "batch", ...batch });

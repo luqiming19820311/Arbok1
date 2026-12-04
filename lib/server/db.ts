@@ -12,11 +12,13 @@ import type {
   AsrJobState,
   ChatMessage,
   Episode,
+  EpisodeChapter,
   EpisodeNote,
   GlobalSearchHit,
   Platform,
   Subscription,
   TranscriptSegment,
+  WordTiming,
 } from "@/components/arbok/types";
 import {
   DEFAULT_APP_SETTINGS,
@@ -155,6 +157,20 @@ function initSchema(db: DatabaseSync): void {
       error TEXT,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS tr_cache (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS episode_blobs (
+      scope TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (scope, kind)
+    );
   `);
 
   const episodeCols = db
@@ -174,12 +190,28 @@ function initSchema(db: DatabaseSync): void {
     db.exec("ALTER TABLE episodes ADD COLUMN is_read INTEGER DEFAULT 0");
     db.exec("UPDATE episodes SET is_read = is_finished WHERE is_finished = 1");
   }
+  if (!colNames.has("title_zh")) {
+    db.exec("ALTER TABLE episodes ADD COLUMN title_zh TEXT");
+  }
+  if (!colNames.has("chapters_json")) {
+    db.exec("ALTER TABLE episodes ADD COLUMN chapters_json TEXT");
+  }
   const sourceCols = db
     .prepare("PRAGMA table_info(sources)")
     .all() as Array<{ name: string }>;
   const sourceColNames = new Set(sourceCols.map((c) => c.name));
   if (!sourceColNames.has("folder_id")) {
     db.exec("ALTER TABLE sources ADD COLUMN folder_id TEXT");
+  }
+  if (!sourceColNames.has("user_renamed")) {
+    db.exec("ALTER TABLE sources ADD COLUMN user_renamed INTEGER DEFAULT 0");
+  }
+  const segCols = db
+    .prepare("PRAGMA table_info(transcript_segments)")
+    .all() as Array<{ name: string }>;
+  const segColNames = new Set(segCols.map((c) => c.name));
+  if (!segColNames.has("words_json")) {
+    db.exec("ALTER TABLE transcript_segments ADD COLUMN words_json TEXT");
   }
   // Heal legacy rows where temporary ASR audio cache paths were mistakenly stored
   // as local_file_path (causing video episodes to serve audio-only MP3 in video mode).
@@ -360,7 +392,7 @@ export function listSubscriptions(): Subscription[] {
   const db = getDb();
   const rows = db
     .prepare(
-      "SELECT id, platform, external_id, title, description, cover_url, source_url, gradient, short_label, playback_rate, folder_id FROM sources ORDER BY created_at ASC"
+      "SELECT id, platform, external_id, title, description, cover_url, source_url, gradient, short_label, playback_rate, folder_id, user_renamed FROM sources ORDER BY created_at ASC"
     )
     .all() as Array<{
     id: string;
@@ -374,6 +406,7 @@ export function listSubscriptions(): Subscription[] {
     short_label: string | null;
     playback_rate: number | null;
     folder_id: string | null;
+    user_renamed: number | null;
   }>;
 
   return rows.map((r) => ({
@@ -391,6 +424,7 @@ export function listSubscriptions(): Subscription[] {
         ? r.playback_rate
         : 1,
     folderId: r.folder_id ?? null,
+    userRenamed: Number(r.user_renamed ?? 0) === 1,
   }));
 }
 
@@ -420,7 +454,9 @@ export function renameSubscription(id: string, name: string): void {
   const trimmed = name.trim();
   if (!trimmed) return;
   getDb()
-    .prepare("UPDATE sources SET title = ?, short_label = ? WHERE id = ?")
+    .prepare(
+      "UPDATE sources SET title = ?, short_label = ?, user_renamed = 1 WHERE id = ?"
+    )
     .run(trimmed, trimmed.slice(0, 3), id);
 }
 
@@ -480,7 +516,7 @@ function loadTranscriptForEpisode(
 ): TranscriptSegment[] {
   const rows = db
     .prepare(
-      `SELECT id, start_sec, end_sec, text_original, text_translated
+      `SELECT id, start_sec, end_sec, text_original, text_translated, words_json
        FROM transcript_segments
        WHERE episode_id = ?
        ORDER BY seq_index ASC, id ASC`
@@ -491,15 +527,30 @@ function loadTranscriptForEpisode(
     end_sec: number;
     text_original: string;
     text_translated: string | null;
+    words_json: string | null;
   }>;
 
-  return rows.map((r) => ({
-    id: r.id,
-    start: r.start_sec,
-    end: r.end_sec,
-    orig: r.text_original,
-    zh: r.text_translated ?? undefined,
-  }));
+  return rows.map((r) => {
+    let words: WordTiming[] | undefined;
+    if (r.words_json) {
+      try {
+        const parsed = JSON.parse(r.words_json);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          words = parsed as WordTiming[];
+        }
+      } catch {
+        // Ignore malformed words JSON.
+      }
+    }
+    return {
+      id: r.id,
+      start: r.start_sec,
+      end: r.end_sec,
+      orig: r.text_original,
+      zh: r.text_translated ?? undefined,
+      ...(words ? { words } : {}),
+    };
+  });
 }
 
 function loadGuideForEpisode(db: DatabaseSync, episodeId: string): AiGuide | null {
@@ -599,6 +650,18 @@ export function listEpisodes(): Episode[] {
       createdAt
     );
 
+    let chapters: EpisodeChapter[] | undefined;
+    if (typeof r.chapters_json === "string" && r.chapters_json.trim()) {
+      try {
+        const parsed = JSON.parse(r.chapters_json);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          chapters = parsed as EpisodeChapter[];
+        }
+      } catch {
+        // Ignore malformed chapters JSON.
+      }
+    }
+
     return {
       id,
       subId: (r.source_id as string | null) ?? null,
@@ -606,6 +669,7 @@ export function listEpisodes(): Episode[] {
       platform: r.platform as Platform,
       channel: String(r.channel ?? ""),
       title: String(r.title ?? ""),
+      titleZh: (r.title_zh as string | null) ?? undefined,
       subtitle: (r.subtitle as string | null) ?? undefined,
       description: (r.description as string | null) ?? undefined,
       coverUrl: (r.cover_url as string | null) ?? undefined,
@@ -633,6 +697,7 @@ export function listEpisodes(): Episode[] {
         typeof r.stream_expires_at === "number" ? r.stream_expires_at : undefined,
       localFilePath: (r.local_file_path as string | null) ?? undefined,
       transcript,
+      ...(chapters ? { chapters } : {}),
       guide,
       chat,
     };
@@ -919,7 +984,13 @@ export function updateEpisodeFields(
 
 export function replaceEpisodeTranscript(
   episodeId: string,
-  segments: Array<{ start: number; end: number; orig: string; zh?: string }>
+  segments: Array<{
+    start: number;
+    end: number;
+    orig: string;
+    zh?: string;
+    words?: WordTiming[];
+  }>
 ): TranscriptSegment[] {
   const db = getDb();
   db.prepare("DELETE FROM transcript_segments WHERE episode_id = ?").run(
@@ -928,8 +999,8 @@ export function replaceEpisodeTranscript(
 
   const insert = db.prepare(`
     INSERT INTO transcript_segments
-      (episode_id, seq_index, start_sec, end_sec, text_original, text_translated)
-    VALUES (?, ?, ?, ?, ?, ?)
+      (episode_id, seq_index, start_sec, end_sec, text_original, text_translated, words_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
 
   segments.forEach((seg, idx) => {
@@ -939,7 +1010,8 @@ export function replaceEpisodeTranscript(
       seg.start,
       seg.end,
       seg.orig,
-      seg.zh ?? null
+      seg.zh ?? null,
+      seg.words && seg.words.length > 0 ? JSON.stringify(seg.words) : null
     );
   });
 
@@ -949,6 +1021,98 @@ export function replaceEpisodeTranscript(
   ).run(hasZh ? 1 : 0, episodeId);
 
   return loadTranscriptForEpisode(db, episodeId);
+}
+
+export function updateSegmentOriginals(
+  episodeId: string,
+  updates: Array<{ id: number; orig: string; words?: WordTiming[] }>
+): void {
+  if (updates.length === 0) return;
+  const db = getDb();
+  const stmtWithWords = db.prepare(
+    "UPDATE transcript_segments SET text_original = ?, words_json = ? WHERE id = ? AND episode_id = ?"
+  );
+  const stmtPlain = db.prepare(
+    "UPDATE transcript_segments SET text_original = ? WHERE id = ? AND episode_id = ?"
+  );
+  for (const item of updates) {
+    if (item.words !== undefined) {
+      stmtWithWords.run(
+        item.orig,
+        item.words.length > 0 ? JSON.stringify(item.words) : null,
+        item.id,
+        episodeId
+      );
+    } else {
+      stmtPlain.run(item.orig, item.id, episodeId);
+    }
+  }
+}
+
+export function updateEpisodeTitleZh(episodeId: string, titleZh: string): void {
+  const trimmed = titleZh.trim();
+  if (!trimmed) return;
+  getDb()
+    .prepare("UPDATE episodes SET title_zh = ? WHERE id = ?")
+    .run(trimmed, episodeId);
+}
+
+export function updateEpisodeChapters(
+  episodeId: string,
+  chapters: EpisodeChapter[]
+): void {
+  getDb()
+    .prepare("UPDATE episodes SET chapters_json = ? WHERE id = ?")
+    .run(JSON.stringify(chapters), episodeId);
+}
+
+export function getTrCache(key: string): string | null {
+  const row = getDb()
+    .prepare("SELECT value FROM tr_cache WHERE key = ?")
+    .get(key) as { value: string } | undefined;
+  return row ? String(row.value) : null;
+}
+
+export function setTrCache(key: string, value: string): void {
+  getDb()
+    .prepare(`
+      INSERT INTO tr_cache (key, value, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_at = excluded.updated_at
+    `)
+    .run(key, value, Date.now());
+}
+
+export function getBlob<T>(scope: string, kind: string): T | null {
+  const row = getDb()
+    .prepare("SELECT value_json FROM episode_blobs WHERE scope = ? AND kind = ?")
+    .get(scope, kind) as { value_json: string } | undefined;
+  if (!row) return null;
+  try {
+    return JSON.parse(String(row.value_json)) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function setBlob(scope: string, kind: string, value: unknown): void {
+  getDb()
+    .prepare(`
+      INSERT INTO episode_blobs (scope, kind, value_json, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(scope, kind) DO UPDATE SET
+        value_json = excluded.value_json,
+        updated_at = excluded.updated_at
+    `)
+    .run(scope, kind, JSON.stringify(value), Date.now());
+}
+
+export function deleteBlob(scope: string, kind: string): void {
+  getDb()
+    .prepare("DELETE FROM episode_blobs WHERE scope = ? AND kind = ?")
+    .run(scope, kind);
 }
 
 export function saveSegmentTranslations(

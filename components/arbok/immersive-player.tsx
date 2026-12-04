@@ -2,7 +2,7 @@
 
 import { Button } from "@ui-sdk/react/button";
 import { Field, FieldLabel } from "@ui-sdk/react/field";
-import { Input, InputClear, InputGroup } from "@ui-sdk/react/input";
+import { Input } from "@ui-sdk/react/input";
 import {
   Progress,
   ProgressIndicator,
@@ -59,29 +59,27 @@ import {
   ExternalLinkIcon,
   HeadphonesIcon,
   LanguagesIcon,
+  LocateFixedIcon,
   Maximize2Icon,
   Minimize2Icon,
-  MinusIcon,
   PanelLeftIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
   PauseIcon,
   PictureInPicture2Icon,
   PlayIcon,
-  PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   RotateCwIcon,
-  SearchIcon,
   SendIcon,
   ShareIcon,
   SparklesIcon,
   Trash2Icon,
   Volume2Icon,
-  XIcon,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { resolveEpisodeChapters } from "@/lib/arbok/chapters";
 import {
   computePlayerPanelMinPx,
   DEFAULT_PLAYER_STAGE_MIN_PX,
@@ -95,8 +93,12 @@ import {
 import { getUiCopy } from "@/lib/arbok/i18n";
 import { computeListFontPx, computeOverlayFontPx } from "@/lib/arbok/tts-sync";
 import { EqualizerBars } from "./arbok-icons";
+import { ChapterPopover } from "./chapter-popover";
+import { ChapterTimeline } from "./chapter-timeline";
+import { IconTooltip } from "./icon-tooltip";
 import { formatTime, getPlatformMeta } from "./mock-data";
 import { PlayQueuePopover } from "./play-queue-popover";
+import { PlayerMoreMenu } from "./player-more-menu";
 import type {
   AsrEngine,
   AsrJobState,
@@ -104,6 +106,7 @@ import type {
   EpisodeNote,
   GuideTemplateId,
   OfflineDownloadJob,
+  RefineJobState,
   RightWorkbenchTab,
   SubtitleFontFamily,
   SubtitleMode,
@@ -111,6 +114,7 @@ import type {
   UiLanguage,
   VideoSubtitleStyle,
 } from "./types";
+import { VideoOverlayControls } from "./video-overlay-controls";
 import {
   YouTubeHdPlayer,
   type YouTubeHdPlayerHandle,
@@ -232,7 +236,20 @@ interface ImmersivePlayerProps {
   onClearChat: (epId: string) => Promise<void>;
   onOpenBiliSettings: () => void;
   onOpenAsrSettings: () => void;
+  onOpenSubtitleSettings?: () => void;
   onOpenExport: () => void;
+  titleZh?: string;
+  generatingChapters?: boolean;
+  onGenerateChapters?: (epId: string) => Promise<void>;
+  onCopyMarkdown?: () => void;
+  onToggleRead?: (epId: string) => void;
+  onUnsubscribeChannel?: (subId: string) => void;
+  onSubtitleZhFontSizeChange?: (val: number) => void;
+  onSubtitleOrigFontSizeChange?: (val: number) => void;
+  onVideoSubtitleStyleChange?: (style: VideoSubtitleStyle) => void;
+  onResetSubtitleOverlay?: () => void;
+  refineJob?: RefineJobState | null;
+  onToggleRefinePause?: () => void;
 }
 
 const SPEED_OPTIONS = [
@@ -245,14 +262,6 @@ const SPEED_OPTIONS = [
   { value: "2", label: "2.0x" },
   { value: "2.5", label: "2.5x" },
   { value: "3", label: "3.0x" },
-];
-
-const QUALITY_OPTIONS = [
-  { value: "4K", label: "4K" },
-  { value: "2K", label: "2K" },
-  { value: "1080P", label: "1080P" },
-  { value: "720P", label: "720P" },
-  { value: "480P", label: "480P" },
 ];
 
 const TRANSLATION_PAIR_OPTIONS = TRANSLATION_PAIR_PRESETS.map((p) => ({
@@ -305,7 +314,6 @@ export function ImmersivePlayer({
   audioOnly,
   videoQuality,
   actualQuality,
-  maxAvailableQuality,
   rightTab,
   subtitleMode,
   subtitleZhFontSize,
@@ -336,7 +344,6 @@ export function ImmersivePlayer({
   onSelectChatModel,
   biliLoggedIn = false,
   sidebarCollapsed,
-  subSearchInputRef,
   onToggleSidebar,
   onBack,
   onTogglePlay,
@@ -397,9 +404,26 @@ export function ImmersivePlayer({
   onClearChat,
   onOpenBiliSettings,
   onOpenAsrSettings,
+  onOpenSubtitleSettings,
   onOpenExport,
+  titleZh,
+  generatingChapters = false,
+  onGenerateChapters,
+  onCopyMarkdown,
+  onToggleRead,
+  onUnsubscribeChannel,
+  onSubtitleZhFontSizeChange,
+  onSubtitleOrigFontSizeChange,
+  onVideoSubtitleStyleChange,
+  onResetSubtitleOverlay,
+  refineJob = null,
+  onToggleRefinePause,
 }: ImmersivePlayerProps) {
-  const [subSearch, setSubSearch] = useState("");
+  const subSearch = "";
+  const episodeChapters = useMemo(
+    () => resolveEpisodeChapters(episode),
+    [episode]
+  );
   const [editingSegId, setEditingSegId] = useState<number | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [chatDraft, setChatDraft] = useState("");
@@ -1296,27 +1320,9 @@ export function ImmersivePlayer({
                             </div>
                           </div>
                         ) : (
-                          <div className="pointer-events-none relative z-10 flex items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="inline-flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-medium backdrop-blur-md">
-                                <span
-                                  className={`size-1.5 rounded-full ${
-                                    isBuffering ? "bg-amber-400 animate-pulse" : "bg-emerald-400"
-                                  }`}
-                                />
-                                {isBuffering
-                                  ? "正在缓冲媒体流…"
-                                  : youtubeVideoId
-                                    ? `YouTube 高清直连 · 实际 ${actualQuality ?? videoQuality}${
-                                        maxAvailableQuality &&
-                                        maxAvailableQuality !== videoQuality &&
-                                        (videoQuality === "4K" || videoQuality === "2K")
-                                          ? `（片源最高 ${maxAvailableQuality}）`
-                                          : ""
-                                      }`
-                                    : `本地流代理 · 实际 ${actualQuality ?? videoQuality} 无广告`}
-                              </span>
-                              {ttsDubbingEnabled && (
+                          <>
+                            {ttsDubbingEnabled && (
+                              <div className="pointer-events-none relative z-10 flex items-center gap-1.5">
                                 <span className="inline-flex items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">
                                   <span
                                     className={`size-1.5 rounded-full ${
@@ -1329,52 +1335,53 @@ export function ImmersivePlayer({
                                     ? "中文播报追赶中 · 已暂停视频等待同步"
                                     : "中文 TTS 播报中"}
                                 </span>
-                              )}
-                            </div>
-
-                            <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-black/55 p-1 backdrop-blur-md">
-                              <Button
-                                aria-label="缩小视频画面"
-                                className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/15"
-                                onClick={() =>
-                                  setVideoScalePct((pct) => Math.max(45, pct - 10))
-                                }
-                              >
-                                <MinusIcon className="size-3.5" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                aria-label="还原视频画面大小"
-                                className="tabular-nums h-6 rounded-full border-transparent bg-transparent px-1.5 text-[11px] text-white hover:bg-white/15"
-                                onClick={() => setVideoScalePct(100)}
-                              >
-                                {videoScalePct}%
-                              </Button>
-                              <Button
-                                aria-label="放大视频画面"
-                                className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/15"
-                                onClick={() =>
-                                  setVideoScalePct((pct) => Math.min(100, pct + 10))
-                                }
-                              >
-                                <PlusIcon className="size-3.5" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                aria-label="画中画播放"
-                                title="画中画播放（支持中英字幕 · 快捷键 P）"
-                                className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/15"
-                                onClick={() => onTogglePip?.(true)}
-                              >
-                                <PictureInPicture2Icon className="size-3.5" aria-hidden="true" />
-                              </Button>
-                              <Button
-                                aria-label="全屏播放视频"
-                                className="size-6 rounded-full border-transparent bg-transparent p-0 text-white hover:bg-white/15"
-                                onClick={handleToggleFullscreen}
-                              >
-                                <Maximize2Icon className="size-3" aria-hidden="true" />
-                              </Button>
-                            </div>
-                          </div>
+                              </div>
+                            )}
+                            <VideoOverlayControls
+                              platform={episode.platform}
+                              isYoutube={Boolean(youtubeVideoId)}
+                              subtitleMode={subtitleMode}
+                              subtitleZhFontSize={subtitleZhFontSize}
+                              subtitleOrigFontSize={subtitleOrigFontSize}
+                              videoSubtitleStyle={videoSubtitleStyle}
+                              videoQuality={videoQuality}
+                              actualQuality={actualQuality}
+                              isOffline={episode.isOffline}
+                              onSubtitleModeChange={onSubtitleModeChange}
+                              onSubtitleZhFontSizeChange={(v) =>
+                                onSubtitleZhFontSizeChange?.(v)
+                              }
+                              onSubtitleOrigFontSizeChange={(v) =>
+                                onSubtitleOrigFontSizeChange?.(v)
+                              }
+                              onVideoSubtitleStyleChange={(s) =>
+                                onVideoSubtitleStyleChange?.(s)
+                              }
+                              onResetSubtitleOverlay={() => {
+                                setDragSubtitlePos(null);
+                                onResetSubtitleOverlay?.();
+                              }}
+                              onOpenSubtitleSettings={() =>
+                                onOpenSubtitleSettings?.()
+                              }
+                              onSwitchOriginalAudio={
+                                youtubeVideoId
+                                  ? () =>
+                                      ytPlayerRef.current?.switchToOriginalAudioTrack()
+                                  : undefined
+                              }
+                              onVideoQualityChange={onVideoQualityChange}
+                              onCacheLocalPlayback={
+                                episode.platform !== "local"
+                                  ? () => onToggleOffline(episode.id)
+                                  : undefined
+                              }
+                              onTogglePip={
+                                onTogglePip ? () => onTogglePip(true) : undefined
+                              }
+                              onToggleFullscreen={handleToggleFullscreen}
+                            />
+                          </>
                         )}
 
                         {!youtubeVideoId && !videoStreamUrl && (
@@ -1643,55 +1650,60 @@ export function ImmersivePlayer({
                 </div>
               )}
 
-              <div className="mt-5">
-                <h1 className="text-lg font-semibold leading-snug tracking-tight text-[var(--ui-foreground)]">
-                  {episode.title}
-                </h1>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--ui-muted-foreground)]">
-                  <span>{episode.date}</span>
-                  <span>·</span>
-                  <span className="tabular-nums">
-                    {formatTime(episode.durationSec)}
-                  </span>
-                  <span>·</span>
-                  <Button
-                    className="h-6 border-transparent bg-transparent px-1.5 text-xs"
-                    style={{ color: "var(--arbok-accent-text)" }}
-                    onClick={() => onCopySourceUrl(episode.pageUrl)}
-                  >
-                    复制原链接
-                  </Button>
+              <div className="mt-5 flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h1 className="text-lg font-semibold leading-snug tracking-tight text-[var(--ui-foreground)]">
+                    {episode.title}
+                  </h1>
+                  {(titleZh || episode.titleZh) &&
+                    (titleZh || episode.titleZh) !== episode.title && (
+                      <p
+                        data-testid="episode-title-zh"
+                        className="mt-1 text-sm font-normal leading-snug text-[var(--ui-muted-foreground)]"
+                      >
+                        {titleZh || episode.titleZh}
+                      </p>
+                    )}
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--ui-muted-foreground)]">
+                    <span>{episode.date}</span>
+                    <span>·</span>
+                    <span className="tabular-nums">
+                      {formatTime(episode.durationSec)}
+                    </span>
+                    <span>·</span>
+                    <Button
+                      className="h-6 border-transparent bg-transparent px-1.5 text-xs"
+                      style={{ color: "var(--arbok-accent-text)" }}
+                      onClick={() => onCopySourceUrl(episode.pageUrl)}
+                    >
+                      复制原链接
+                    </Button>
+                  </div>
                 </div>
+                <ChapterPopover
+                  chapters={episodeChapters}
+                  currentSec={episode.positionSec}
+                  generating={generatingChapters}
+                  canGenerate={episode.transcript.length > 0}
+                  onSeek={(sec) => onSeek(sec, isPlaying)}
+                  onGenerateChapters={
+                    onGenerateChapters
+                      ? () => void onGenerateChapters(episode.id)
+                      : undefined
+                  }
+                />
               </div>
 
-              <div className="mt-5">
-                <Slider
-                  className="arbok-compact-slider"
-                  min={0}
-                  max={episode.durationSec}
-                  step={1}
-                  value={Math.floor(episode.positionSec)}
-                  onValueChange={(next) => {
-                    const val = Array.isArray(next) ? next[0] : next;
-                    onSeek(val, isPlaying);
-                  }}
-                >
-                  <SliderControl>
-                    <SliderTrack>
-                      <SliderIndicator />
-                      <SliderThumb aria-label="播放进度" />
-                    </SliderTrack>
-                  </SliderControl>
-                </Slider>
-                <div className="tabular-nums mt-1.5 flex justify-between text-[11px] text-[var(--ui-muted-foreground)]">
-                  <span>{formatTime(episode.positionSec)}</span>
-                  <span>{formatTime(episode.durationSec)}</span>
-                </div>
-              </div>
+              <ChapterTimeline
+                positionSec={episode.positionSec}
+                durationSec={episode.durationSec}
+                chapters={episodeChapters}
+                onSeek={(sec) => onSeek(sec, isPlaying)}
+              />
 
               <div
                 data-testid="player-controls-bar"
-                className="mt-4 flex flex-nowrap items-center justify-between gap-x-2.5 overflow-x-auto"
+                className="mt-4 flex flex-nowrap items-center justify-between gap-x-2"
               >
                 <div
                   ref={controlsLeftRef}
@@ -1722,41 +1734,18 @@ export function ImmersivePlayer({
                   </Select>
 
                   {episode.mediaType === "video" ? (
-                    <>
+                    <IconTooltip label="纯音频模式">
                       <Toggle
                         pressed={audioOnly}
-                        className="shrink-0 whitespace-nowrap"
+                        aria-label="纯音频模式"
+                        className="size-8 shrink-0 p-0"
                         onPressedChange={onAudioOnlyChange}
                       >
                         <ToggleIcon>
-                          <HeadphonesIcon className="size-3.5" />
+                          <HeadphonesIcon className="size-4" />
                         </ToggleIcon>
-                        <span>纯音频模式</span>
                       </Toggle>
-                      <Select
-                        items={QUALITY_OPTIONS}
-                        value={videoQuality}
-                        onValueChange={(next) => {
-                          if (next) onVideoQualityChange(next);
-                        }}
-                      >
-                        <SelectLabel className="sr-only">视频清晰度</SelectLabel>
-                        <SelectTrigger className="w-[78px] shrink-0">
-                          <SelectValue />
-                          <ChevronDownIcon className="size-3.5" aria-hidden="true" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {QUALITY_OPTIONS.map((q) => (
-                            <SelectItem key={q.value} value={q.value}>
-                              {q.label}
-                              <SelectItemIndicator>
-                                <CheckIcon className="size-3.5" aria-hidden="true" />
-                              </SelectItemIndicator>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </>
+                    </IconTooltip>
                   ) : (
                     <span className="shrink-0 whitespace-nowrap rounded bg-[var(--ui-muted)] px-2 py-1 text-xs text-[var(--ui-muted-foreground)]">
                       {episode.platform === "local" ? "本地离线音频" : "纯音频播客流"}
@@ -1798,25 +1787,27 @@ export function ImmersivePlayer({
 
                 <div
                   ref={controlsRightRef}
-                  className="flex shrink-0 flex-nowrap items-center gap-2"
+                  className="flex shrink-0 flex-nowrap items-center gap-1.5"
                 >
-                  <Toggle
-                    pressed={ttsDubbingEnabled}
-                    className="shrink-0 whitespace-nowrap"
-                    onPressedChange={onTtsDubbingChange}
-                  >
-                    <ToggleIcon>
-                      <AudioLinesIcon className="size-3.5" />
-                    </ToggleIcon>
-                    <span>播报 TTS</span>
-                  </Toggle>
+                  <IconTooltip label="语音播报">
+                    <Toggle
+                      pressed={ttsDubbingEnabled}
+                      aria-label="语音播报"
+                      className="size-8 shrink-0 p-0"
+                      onPressedChange={onTtsDubbingChange}
+                    >
+                      <ToggleIcon>
+                        <AudioLinesIcon className="size-4" />
+                      </ToggleIcon>
+                    </Toggle>
+                  </IconTooltip>
 
                   <div className="flex shrink-0 items-center gap-1.5">
                     <Volume2Icon
                       className="size-3.5 shrink-0 text-[var(--ui-muted-foreground)]"
                       aria-hidden="true"
                     />
-                    <div className="w-20 shrink-0">
+                    <div className="w-16 shrink-0">
                       <Slider
                         className="arbok-compact-slider"
                         min={0}
@@ -1838,23 +1829,24 @@ export function ImmersivePlayer({
                     </div>
                   </div>
 
-                  <Toggle
-                    pressed={Boolean(episode.isStarred)}
-                    aria-label={episode.isStarred ? "取消收藏" : "收藏单集"}
-                    title={episode.isStarred ? "取消收藏" : "收藏单集"}
-                    className="size-8 shrink-0 p-0"
-                    onPressedChange={() => onToggleStarred?.(episode.id)}
-                  >
-                    <ToggleIcon>
-                      <BookmarkIcon
-                        className={`size-4 ${
-                          episode.isStarred
-                            ? "fill-current text-[var(--arbok-settings-icon-active)]"
-                            : ""
-                        }`}
-                      />
-                    </ToggleIcon>
-                  </Toggle>
+                  <IconTooltip label={episode.isStarred ? "取消收藏" : "视频收藏"}>
+                    <Toggle
+                      pressed={Boolean(episode.isStarred)}
+                      aria-label={episode.isStarred ? "取消收藏" : "视频收藏"}
+                      className="size-8 shrink-0 p-0"
+                      onPressedChange={() => onToggleStarred?.(episode.id)}
+                    >
+                      <ToggleIcon>
+                        <BookmarkIcon
+                          className={`size-4 ${
+                            episode.isStarred
+                              ? "fill-current text-[var(--arbok-settings-icon-active)]"
+                              : ""
+                          }`}
+                        />
+                      </ToggleIcon>
+                    </Toggle>
+                  </IconTooltip>
 
                   {downloadJob &&
                   (downloadJob.status === "downloading" ||
@@ -1865,8 +1857,8 @@ export function ImmersivePlayer({
                         {downloadJob.status === "paused"
                           ? `已暂停 ${downloadJob.progress}%`
                           : downloadJob.status === "queued"
-                            ? "排队下载"
-                            : `下载中 ${downloadJob.progress}%`}
+                            ? "排队"
+                            : `${downloadJob.progress}%`}
                       </span>
                       {downloadJob.status === "paused" ? (
                         <Button
@@ -1894,24 +1886,79 @@ export function ImmersivePlayer({
                       </Button>
                     </div>
                   ) : (
-                    <Toggle
-                      pressed={episode.isOffline}
-                      disabled={episode.platform === "local"}
-                      className="shrink-0 whitespace-nowrap"
-                      onPressedChange={() => onToggleOffline(episode.id)}
-                    >
-                      <ToggleIcon>
-                        <DownloadIcon className="size-3.5" />
-                      </ToggleIcon>
-                      <span>
-                        {episode.platform === "local"
+                    <IconTooltip
+                      label={
+                        episode.platform === "local"
                           ? "本地离线"
                           : episode.isOffline
                             ? "已离线"
-                            : "离线下载"}
-                      </span>
-                    </Toggle>
+                            : "离线下载"
+                      }
+                    >
+                      <Toggle
+                        pressed={episode.isOffline}
+                        disabled={episode.platform === "local"}
+                        aria-label={
+                          episode.platform === "local"
+                            ? "本地离线"
+                            : episode.isOffline
+                              ? "已离线"
+                              : "离线下载"
+                        }
+                        className="size-8 shrink-0 p-0"
+                        onPressedChange={() => onToggleOffline(episode.id)}
+                      >
+                        <ToggleIcon>
+                          <DownloadIcon className="size-4" />
+                        </ToggleIcon>
+                      </Toggle>
+                    </IconTooltip>
                   )}
+
+                  <PlayerMoreMenu
+                    platform={episode.platform}
+                    isRead={Boolean(episode.isRead)}
+                    inPlayQueue={playQueue.includes(episode.id)}
+                    canUnsubscribe={Boolean(episode.subId && onUnsubscribeChannel)}
+                    canGenerateChapters={
+                      episode.transcript.length > 0 && Boolean(onGenerateChapters)
+                    }
+                    onToggleQueue={() => {
+                      if (playQueue.includes(episode.id)) {
+                        onRemoveQueueItem?.(episode.id);
+                      } else {
+                        onAddToQueue?.(episode.id);
+                      }
+                    }}
+                    onGrabCurrentQuote={() => {
+                      const seg = activeSeg ?? episode.transcript[0];
+                      if (!seg) return;
+                      onSaveNote(
+                        episode.id,
+                        seg.id,
+                        seg.zh?.trim() || seg.orig
+                      );
+                      onRightTabChange("notes");
+                    }}
+                    onToggleRead={() => onToggleRead?.(episode.id)}
+                    onOpenExport={onOpenExport}
+                    onCopyMarkdown={() => onCopyMarkdown?.()}
+                    onGenerateChapters={() => {
+                      if (onGenerateChapters) {
+                        void onGenerateChapters(episode.id);
+                      }
+                    }}
+                    onUnsubscribe={() => {
+                      if (episode.subId) {
+                        onUnsubscribeChannel?.(episode.subId);
+                      }
+                    }}
+                    onOpenExternal={() => {
+                      if (episode.pageUrl && /^https?:\/\//i.test(episode.pageUrl)) {
+                        window.open(episode.pageUrl, "_blank", "noopener,noreferrer");
+                      }
+                    }}
+                  />
                 </div>
               </div>
 
@@ -2094,24 +2141,27 @@ export function ImmersivePlayer({
               ref={rightActionsRef}
               className="flex shrink-0 flex-nowrap items-center gap-1.5"
             >
-              <Button
-                className="shrink-0 whitespace-nowrap"
-                onClick={onOpenExport}
-              >
-                <ShareIcon className="size-3.5" aria-hidden="true" />
-                <span>导出 MD</span>
-              </Button>
-              <Button
-                aria-label="收起右侧字幕栏"
-                title="收起右侧字幕栏"
-                className="size-8 shrink-0 border-transparent bg-transparent p-0"
-                onClick={() => {
-                  resizableController.collapse("player-workbench");
-                  setRightPanelCollapsed(true);
-                }}
-              >
-                <PanelRightCloseIcon className="size-4" aria-hidden="true" />
-              </Button>
+              <IconTooltip label="导出 MD" side="bottom">
+                <Button
+                  aria-label="导出 MD"
+                  className="size-8 shrink-0 whitespace-nowrap p-0"
+                  onClick={onOpenExport}
+                >
+                  <ShareIcon className="size-3.5" aria-hidden="true" />
+                </Button>
+              </IconTooltip>
+              <IconTooltip label="收起右侧字幕栏" side="bottom">
+                <Button
+                  aria-label="收起右侧字幕栏"
+                  className="size-8 shrink-0 border-transparent bg-transparent p-0"
+                  onClick={() => {
+                    resizableController.collapse("player-workbench");
+                    setRightPanelCollapsed(true);
+                  }}
+                >
+                  <PanelRightCloseIcon className="size-4" aria-hidden="true" />
+                </Button>
+              </IconTooltip>
             </div>
           </div>
 
@@ -2267,17 +2317,23 @@ export function ImmersivePlayer({
                           </SelectContent>
                         </Select>
 
-                        <Button
-                          pendingAnnouncement="正在流式翻译双语字幕"
-                          onClick={() =>
-                            onTranslateSubtitles(episode.id, !hasUntranslated)
-                          }
+                        <IconTooltip
+                          label={hasUntranslated ? "翻译双语字幕" : "重新翻译字幕"}
+                          side="bottom"
                         >
-                          <LanguagesIcon className="size-3.5" aria-hidden="true" />
-                          <span>
-                            {hasUntranslated ? "翻译双语字幕" : "重新翻译字幕"}
-                          </span>
-                        </Button>
+                          <Button
+                            aria-label={
+                              hasUntranslated ? "翻译双语字幕" : "重新翻译字幕"
+                            }
+                            className="size-8 shrink-0 p-0"
+                            pendingAnnouncement="正在流式翻译双语字幕"
+                            onClick={() =>
+                              onTranslateSubtitles(episode.id, !hasUntranslated)
+                            }
+                          >
+                            <LanguagesIcon className="size-4" aria-hidden="true" />
+                          </Button>
+                        </IconTooltip>
                       </>
                     ) : (
                       <span className="rounded bg-[var(--ui-muted)] px-2 py-1 text-xs text-[var(--ui-muted-foreground)]">
@@ -2285,27 +2341,79 @@ export function ImmersivePlayer({
                       </span>
                     )}
 
-                    <Toggle
-                      pressed={autoScroll}
-                      onPressedChange={onAutoScrollChange}
-                    >
-                      自动跟随
-                    </Toggle>
+                    <IconTooltip label="自动跟随" side="bottom">
+                      <Toggle
+                        pressed={autoScroll}
+                        aria-label="自动跟随"
+                        className="size-8 shrink-0 p-0"
+                        onPressedChange={onAutoScrollChange}
+                      >
+                        <ToggleIcon>
+                          <LocateFixedIcon className="size-4" />
+                        </ToggleIcon>
+                      </Toggle>
+                    </IconTooltip>
 
-                    <Button
-                      disabled={isAsrRunning}
-                      title="忽略旧字幕与断点，重新转写生成字幕"
-                      pendingAnnouncement="正在重新生成字幕"
-                      onClick={() =>
-                        void onRunAsr(episode.id, undefined, { force: true })
-                      }
+                    <IconTooltip
+                      label={isAsrRunning ? "生成中…" : "重新生成"}
+                      side="bottom"
                     >
-                      <RefreshCwIcon
-                        className={`size-3.5 ${isAsrRunning ? "animate-spin" : ""}`}
-                        aria-hidden="true"
-                      />
-                      <span>{isAsrRunning ? "生成中…" : "重新生成"}</span>
-                    </Button>
+                      <Button
+                        disabled={isAsrRunning}
+                        aria-label={isAsrRunning ? "生成中…" : "重新生成"}
+                        className="size-8 shrink-0 p-0"
+                        pendingAnnouncement="正在重新生成字幕"
+                        onClick={() =>
+                          void onRunAsr(episode.id, undefined, { force: true })
+                        }
+                      >
+                        <RefreshCwIcon
+                          className={`size-4 ${isAsrRunning ? "animate-spin" : ""}`}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    </IconTooltip>
+
+                    {refineJob &&
+                      (refineJob.status === "running" ||
+                        refineJob.status === "paused" ||
+                        refineJob.status === "done") && (
+                        <IconTooltip
+                          label={
+                            refineJob.status === "done"
+                              ? "边听边精修已完成（100%）"
+                              : refineJob.status === "paused"
+                                ? `精修已暂停（${refineJob.completedScenes}/${refineJob.totalScenes} 段，${refineJob.percent}%），点击继续`
+                                : `正在后台精修（${refineJob.completedScenes}/${refineJob.totalScenes} 段，${refineJob.percent}%），点击暂停`
+                          }
+                          side="bottom"
+                        >
+                          <button
+                            type="button"
+                            data-testid="refine-progress-badge"
+                            disabled={refineJob.status === "done"}
+                            onClick={onToggleRefinePause}
+                            className={`tabular-nums inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium transition-colors ${
+                              refineJob.status === "done"
+                                ? "border-emerald-500/30 bg-[var(--status-ok-bg)] text-[var(--status-ok-fg)]"
+                                : "border-[var(--arbok-accent-border)] bg-[var(--arbok-accent-soft)] text-[var(--arbok-accent-text)] hover:opacity-85"
+                            }`}
+                          >
+                            {refineJob.status === "done" ? (
+                              <CheckIcon className="size-3" aria-hidden="true" />
+                            ) : refineJob.status === "paused" ? (
+                              <PauseIcon className="size-3" aria-hidden="true" />
+                            ) : (
+                              <span className="size-1.5 animate-pulse rounded-full bg-current" />
+                            )}
+                            <span>
+                              {refineJob.status === "done"
+                                ? "已精修"
+                                : `精修 ${refineJob.percent}%`}
+                            </span>
+                          </button>
+                        </IconTooltip>
+                      )}
 
                     <span className="tabular-nums rounded bg-[var(--ui-muted)] px-2 py-0.5 text-[11px] text-[var(--ui-muted-foreground)]">
                       共 {episode.transcript.length} 句 · 至{" "}
@@ -2314,24 +2422,6 @@ export function ImmersivePlayer({
                       )}
                     </span>
                   </div>
-
-                  <InputGroup className="w-44">
-                    <SearchIcon
-                      className="ml-2 size-3.5 text-[var(--ui-muted-foreground)]"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      ref={subSearchInputRef}
-                      type="search"
-                      aria-label="搜索当前文稿"
-                      value={subSearch}
-                      placeholder="搜文稿 (⌘F)..."
-                      onValueChange={setSubSearch}
-                    />
-                    <InputClear aria-label="清空文稿搜索">
-                      <XIcon className="size-3.5" aria-hidden="true" />
-                    </InputClear>
-                  </InputGroup>
                 </div>
 
                 {isAsrRunning && asrJob && (

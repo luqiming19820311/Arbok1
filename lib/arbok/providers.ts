@@ -1124,6 +1124,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   llmGuideProvider: "default",
   llmTranslateProvider: "default",
   translationStyle: "fast",
+  refineConcurrency: 0,
+  refineThinking: "auto",
   localAiConfigs: {
     codex: getDefaultLocalAiCliConfig("codex"),
     "claude-code": getDefaultLocalAiCliConfig("claude-code"),
@@ -1134,6 +1136,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   cloudAsrBaseUrl: "https://openspeech.bytedance.com/api/v3",
   cloudAsrModel: "volc.bigasr.auc_turbo",
   localAsrModelId: "qwen3-asr-0.6b",
+  asrAlign: true,
+  dismissedExternalModels: [],
   guideTemplate: "deep",
   customGuidePrompt: "",
   translationPair: "auto-zh",

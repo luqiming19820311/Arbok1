@@ -19,6 +19,18 @@ import {
   saveAsrJob,
   updateEpisodeFields,
 } from "./db";
+import { attachWordTimingsAndConfidence } from "./aligner";
+import {
+  buildAsrHotwords,
+  buildWhisperPromptWithHotwords,
+  loadEpisodeGlossary,
+  loadShowGlossary,
+} from "./glossary";
+import { needsSentencing, smartResegmentTranscript } from "./sentencing";
+import {
+  loadEpisodeTranslationMemory,
+  lookupTranslationMemory,
+} from "./translation-memory";
 import { fetchPodcastOfficialTranscriptForEpisode } from "./adapters/podcast";
 import {
   getAudioCacheDir,
@@ -1007,7 +1019,9 @@ export async function transcribeChunksWithCheckpoint(
         .sort((a, b) => a[0] - b[0])
         .flatMap(([, segs]) => segs);
       if (partialMerged.length > 0 && chunkFiles.length > 1) {
-        replaceEpisodeTranscript(episodeId, partialMerged);
+        persistAlignedTranscript(episodeId, partialMerged, {
+          triggerLiveTranslate: true,
+        });
       }
       persistCheckpoint(
         "transcribing",
@@ -1024,9 +1038,113 @@ export async function transcribeChunksWithCheckpoint(
     .sort((a, b) => a[0] - b[0])
     .flatMap(([, segs]) => segs);
 
-  const saved = replaceEpisodeTranscript(episodeId, merged);
+  const saved = persistAlignedTranscript(episodeId, merged, { isFinal: true });
   persistCheckpoint("completed", `转写完成，共生成 ${saved.length} 条字幕`);
   return saved;
+}
+
+const liveTranslateInFlight = new Set<string>();
+
+async function triggerLiveBackgroundTranslation(
+  episodeId: string,
+  translationPair: string
+): Promise<void> {
+  if (liveTranslateInFlight.has(episodeId)) return;
+  liveTranslateInFlight.add(episodeId);
+  try {
+    const { translateEpisodeTranscript } = await import("./llm");
+    await translateEpisodeTranscript(episodeId, {
+      force: false,
+      translationPair: translationPair as Parameters<
+        typeof translateEpisodeTranscript
+      >[1] extends { translationPair?: infer P }
+        ? P
+        : never,
+      batchSize: 12,
+      concurrency: 2,
+      timeoutMs: 25_000,
+    });
+  } catch {
+    // Live translation is best-effort and must never fail the active ASR job.
+  } finally {
+    liveTranslateInFlight.delete(episodeId);
+  }
+}
+
+function persistAlignedTranscript(
+  episodeId: string,
+  rawSegments: Array<{ start: number; end: number; orig: string }>,
+  options?: { isFinal?: boolean; triggerLiveTranslate?: boolean }
+): TranscriptSegment[] {
+  const settings = getAppSettings();
+  let prepared: Array<{
+    start: number;
+    end: number;
+    orig: string;
+    zh?: string;
+    words?: TranscriptSegment["words"];
+  }> = rawSegments;
+
+  if (
+    prepared.length >= 5 &&
+    needsSentencing(
+      prepared.map((s, idx) => ({
+        id: idx + 1,
+        start: s.start,
+        end: s.end,
+        orig: s.orig,
+      }))
+    )
+  ) {
+    prepared = smartResegmentTranscript(
+      prepared.map((s, idx) => ({
+        id: idx + 1,
+        start: s.start,
+        end: s.end,
+        orig: s.orig,
+      }))
+    );
+  }
+
+  if (settings.asrAlign !== false) {
+    prepared = attachWordTimingsAndConfidence(prepared);
+  }
+
+  const targetKey = settings.translationPair || "auto-zh";
+  const tm = loadEpisodeTranslationMemory(episodeId, targetKey);
+  const withTm = prepared.map((seg) => {
+    const hit = lookupTranslationMemory(tm, seg.orig);
+    return hit?.t ? { ...seg, zh: hit.t } : seg;
+  });
+
+  const saved = replaceEpisodeTranscript(episodeId, withTm);
+
+  if (
+    options?.triggerLiveTranslate &&
+    targetKey !== "off" &&
+    saved.some((s) => !s.zh?.trim())
+  ) {
+    void triggerLiveBackgroundTranslation(episodeId, targetKey);
+  }
+
+  return saved;
+}
+
+function getEpisodeHotwordsPrompt(episodeId: string): {
+  hotwords: string[];
+  whisperPrompt: string;
+  qwenPrompt: string;
+} {
+  const ep = getEpisodeById(episodeId);
+  const about = `${ep?.title ?? ""} ${ep?.channel ?? ""} ${ep?.description ?? ""}`;
+  const hotwords = buildAsrHotwords({
+    about,
+    showGlossary: loadShowGlossary(ep?.subId),
+    episodeGlossary: loadEpisodeGlossary(episodeId),
+  });
+  const whisperPrompt = buildWhisperPromptWithHotwords(ep?.title ?? "", hotwords, 160);
+  const qwenPrompt = hotwords.length > 0 ? hotwords.slice(0, 24).join(", ") : " ";
+  return { hotwords, whisperPrompt, qwenPrompt };
 }
 
 function inferAudioExtension(url: string, contentType: string | null): string {
@@ -1865,12 +1983,15 @@ export async function runLocalQwen3AsrJob(
     ),
   });
 
-  const flushMergedTranscript = (): TranscriptSegment[] => {
+  const flushMergedTranscript = (isFinal = false): TranscriptSegment[] => {
     const merged = [...completedMap.entries()]
       .sort((a, b) => a[0] - b[0])
       .flatMap(([, segs]) => segs);
     if (merged.length === 0) return [];
-    return replaceEpisodeTranscript(episodeId, merged);
+    return persistAlignedTranscript(episodeId, merged, {
+      isFinal,
+      triggerLiveTranslate: !isFinal && chunks.length > 1,
+    });
   };
 
   try {
@@ -1911,6 +2032,7 @@ export async function runLocalQwen3AsrJob(
         buildCheckpoint()
       );
 
+      const { qwenPrompt } = getEpisodeHotwordsPrompt(episodeId);
       const { stdout } = await runIsolatedSubprocess(
         mtmdBin,
         [
@@ -1921,7 +2043,7 @@ export async function runLocalQwen3AsrJob(
           "--audio",
           chunks[idx],
           "-p",
-          " ",
+          qwenPrompt,
           "--temp",
           "0",
           "-n",
@@ -2256,12 +2378,15 @@ export async function runLocalWhisperJob(
     ),
   });
 
-  const flushMergedTranscript = (): TranscriptSegment[] => {
+  const flushMergedTranscript = (isFinal = false): TranscriptSegment[] => {
     const merged = [...completedMap.entries()]
       .sort((a, b) => a[0] - b[0])
       .flatMap(([, segs]) => segs);
     if (merged.length === 0) return [];
-    return replaceEpisodeTranscript(episodeId, merged);
+    return persistAlignedTranscript(episodeId, merged, {
+      isFinal,
+      triggerLiveTranslate: !isFinal && chunks.length > 1,
+    });
   };
 
   try {
@@ -2296,6 +2421,7 @@ export async function runLocalWhisperJob(
       );
 
       const chunkOutPrefix = path.join(outDir, `local_chunk_${idx}`);
+      const { whisperPrompt } = getEpisodeHotwordsPrompt(episodeId);
       const args = [
         "-m",
         resolvedModel.modelPath,
@@ -2303,6 +2429,7 @@ export async function runLocalWhisperJob(
         chunks[idx],
         "-l",
         options?.language || "auto",
+        ...(whisperPrompt ? ["--prompt", whisperPrompt] : []),
         "-sns",
         "-oj",
         "-of",

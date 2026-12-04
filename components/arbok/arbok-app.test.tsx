@@ -81,14 +81,10 @@ test("an agent can inspect every control across home, player, and Phase 2 AI/ASR
 
   const playerActions = await agent.act({
     steps: [
-      { ref: "视频清晰度", action: "setValue", args: ["4K"] },
-      { ref: "视频清晰度", action: "setValue", args: ["2K"] },
-      { ref: "缩小视频画面", action: "press" },
-      { ref: "放大视频画面", action: "press" },
       { ref: "谷歌翻译", action: "press" },
       { ref: "原文", action: "press" },
-      { ref: "播报 TTS", action: "toggle" },
-      { ref: "播报 TTS", action: "toggle" },
+      { ref: "语音播报", action: "toggle" },
+      { ref: "语音播报", action: "toggle" },
       { ref: "纯音频模式", action: "toggle" },
       { ref: "字幕显示语言", action: "setValue", args: ["无"] },
       { ref: "字幕显示语言", action: "setValue", args: ["纯中文"] },
@@ -131,7 +127,7 @@ test("an agent can inspect every control across home, player, and Phase 2 AI/ASR
       { ref: "选择 AI 服务商 Antigravity", action: "press" },
       { ref: "选择 AI 服务商 Google Gemini", action: "press" },
       { ref: "测试连接", action: "press" },
-      { ref: "翻译方式", action: "setValue", args: ["精翻"] },
+      { ref: "翻译方式", action: "setValue", args: ["边听边精修"] },
       { ref: "设置分类", action: "select", args: ["语音转写 (ASR)"] },
       { ref: "云端服务（更快，需要 Key，按量付费）", action: "press" },
       { ref: "本机模型（免费，音频不出本机）", action: "press" },
@@ -329,7 +325,7 @@ test("supports episode favorites (star, play all, unfavorite), collapsible subti
   await user.click(expandRightBtn);
   expect(screen.getByRole("button", { name: "收起右侧字幕栏" })).toBeTruthy();
 
-  const starToggle = screen.getByRole("button", { name: "收藏单集" });
+  const starToggle = screen.getByRole("button", { name: "视频收藏" });
   expect(starToggle).toBeTruthy();
   await user.click(starToggle);
   expect(screen.getByRole("button", { name: "取消收藏" })).toBeTruthy();

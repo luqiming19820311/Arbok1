@@ -72,6 +72,7 @@ export interface YouTubeHdPlayerHandle {
   setPlaybackRate: (rate: number) => void;
   setVolume: (volume01: number) => void;
   setQuality: (quality: string) => void;
+  switchToOriginalAudioTrack: () => void;
 }
 
 export function extractYouTubeVideoId(
@@ -90,9 +91,12 @@ export function extractYouTubeVideoId(
 
 export function mapUiQualityToYouTubeCode(quality: string): string {
   switch (quality) {
+    case "auto":
+      return "default";
     case "4K":
       return "hd2160";
     case "2K":
+    case "1440P":
       return "hd1440";
     case "1080P":
       return "hd1080";
@@ -100,6 +104,12 @@ export function mapUiQualityToYouTubeCode(quality: string): string {
       return "hd720";
     case "480P":
       return "large";
+    case "360P":
+      return "medium";
+    case "240P":
+      return "small";
+    case "144P":
+      return "tiny";
     default:
       return "hd1080";
   }
@@ -111,7 +121,7 @@ export function mapYouTubeCodeToUiQuality(code: string): string {
     case "hd2160":
       return "4K";
     case "hd1440":
-      return "2K";
+      return "1440P";
     case "hd1080":
       return "1080P";
     case "hd720":
@@ -122,6 +132,8 @@ export function mapYouTubeCodeToUiQuality(code: string): string {
       return "360P";
     case "small":
       return "240P";
+    case "tiny":
+      return "144P";
     default:
       return code.toUpperCase();
   }
@@ -313,6 +325,31 @@ export function YouTubeHdPlayer({
         }, 800);
       }
     },
+    switchToOriginalAudioTrack() {
+      const player = playerRef.current as
+        | (YtPlayerInstance & {
+            getOption?: (mod: string, opt: string) => unknown;
+            setOption?: (mod: string, opt: string, val: unknown) => void;
+          })
+        | null;
+      if (!readyRef.current || !player) return;
+      try {
+        const tracks = player.getOption?.("audio", "tracklist") as
+          | Array<{ isOriginal?: boolean; isDefault?: boolean; languageCode?: string }>
+          | undefined;
+        if (Array.isArray(tracks) && tracks.length > 0) {
+          const original =
+            tracks.find((t) => t.isOriginal) ??
+            tracks.find((t) => /^en/i.test(t.languageCode ?? "")) ??
+            tracks[0];
+          if (original) {
+            player.setOption?.("audio", "track", original);
+          }
+        }
+      } catch {
+        // Best-effort audio track switch.
+      }
+    },
   }));
 
   useEffect(() => {
@@ -347,13 +384,14 @@ export function YouTubeHdPlayer({
           playerVars: {
             autoplay: initial.isPlaying ? 1 : 0,
             start: Math.floor(Math.max(0, initial.initialTimeSec)),
-            controls: 1,
+            controls: 0,
+            disablekb: 1,
             rel: 0,
             modestbranding: 1,
             playsinline: 1,
             iv_load_policy: 3,
             cc_load_policy: 0,
-            fs: 1,
+            fs: 0,
             origin: window.location.origin,
           },
           events: {

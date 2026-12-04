@@ -73,6 +73,10 @@ import {
   canResumePausedTtsAudio,
   evaluateTtsSync,
 } from "@/lib/arbok/tts-sync";
+import {
+  needsChineseTranslation,
+  resolveShowDisplayName,
+} from "@/lib/arbok/zh-helpers";
 import { AddSourceDialog } from "./add-source-dialog";
 import { initArbokAgentBridge } from "./agent-bridge";
 import { ArbokLogo } from "./arbok-icons";
@@ -108,7 +112,9 @@ import type {
   ChatMessage,
   EnvDependency,
   Episode,
+  EpisodeChapter,
   EpisodeNote,
+  ForcedAlignerStatus,
   GlobalSearchHit,
   KeychainStatus,
   LlmProviderId,
@@ -120,6 +126,7 @@ import type {
   PlatformFilter,
   PodcastDirectoryItem,
   RecommendedShow,
+  RefineJobState,
   RightWorkbenchTab,
   StorageUsage,
   Subscription,
@@ -265,6 +272,12 @@ export function ArbokApp({
   );
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState(232);
+  const [zhTranslations, setZhTranslations] = useState<Record<string, string>>({});
+  const [generatingChaptersEpId, setGeneratingChaptersEpId] = useState<string | null>(null);
+  const [alignerStatus, setAlignerStatus] = useState<ForcedAlignerStatus | null>(null);
+  const [refineJobs, setRefineJobs] = useState<Record<string, RefineJobState>>({});
+  const requestedZhSetRef = useRef<Set<string>>(new Set());
   const [activeNav, setActiveNav] = useState<string>("inbox");
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("all");
   const [statusFilter, setStatusFilter] = useState<EpisodeStatusFilter>("all");
@@ -866,11 +879,15 @@ export function ArbokApp({
             data: {
               models?: LocalAsrModel[];
               downloads?: Record<string, LocalModelDownloadState>;
+              aligner?: ForcedAlignerStatus;
             } | null
           ) => {
             if (!data) return;
             if (Array.isArray(data.models)) {
               setLocalModels(data.models);
+            }
+            if (data.aligner) {
+              setAlignerStatus(data.aligner);
             }
             if (data.downloads) {
               setAsrModelDownloads(data.downloads);
@@ -3330,16 +3347,133 @@ export function ArbokApp({
       toaster.info("已重新扫描本机模型目录");
       return;
     }
-    const res = await fetch("/api/asr/models").catch(() => null);
+    const res = await fetch("/api/asr/models?rescan=1").catch(() => null);
     if (res && res.ok) {
       const data = (await res.json()) as {
         models?: LocalAsrModel[];
         downloads?: Record<string, LocalModelDownloadState>;
+        aligner?: ForcedAlignerStatus;
       };
       if (Array.isArray(data.models)) setLocalModels(data.models);
       if (data.downloads) setAsrModelDownloads(data.downloads);
+      if (data.aligner) setAlignerStatus(data.aligner);
       const installedCount = (data.models ?? []).filter((m) => m.installed).length;
       toaster.success(`已完成本机模型扫描，共检测到 ${installedCount} 个已下载模型`);
+    }
+  }
+
+  async function handleStartAlignerDownload() {
+    if (!isBrowserBackendEnabled()) return;
+    const res = await fetch("/api/asr/aligner", { method: "POST" }).catch(() => null);
+    if (res && res.ok) {
+      const data = (await res.json()) as { aligner?: ForcedAlignerStatus };
+      if (data.aligner) setAlignerStatus(data.aligner);
+      toaster.info("已开始在后台下载 Qwen3 强制对齐模型（504 MB）");
+    }
+  }
+
+  async function handleGenerateChapters(epId: string) {
+    const target = episodes.find((e) => e.id === epId);
+    if (!target || target.transcript.length === 0) {
+      toaster.warning("请先获取或转写字幕后再划分章节");
+      return;
+    }
+    if (!isBrowserBackendEnabled()) {
+      const mockChapters: EpisodeChapter[] = [
+        { start: 0, title: "开场与核心话题", source: "ai" },
+        {
+          start: Math.max(10, Math.floor(target.durationSec / 2)),
+          title: "核心讨论与总结",
+          source: "ai",
+        },
+      ];
+      setEpisodes((prev) =>
+        prev.map((ep) => (ep.id === epId ? { ...ep, chapters: mockChapters } : ep))
+      );
+      toaster.success("AI 章节划分完成");
+      return;
+    }
+    setGeneratingChaptersEpId(epId);
+    try {
+      const res = await fetch(`/api/episodes/${encodeURIComponent(epId)}/chapters`, {
+        method: "POST",
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        chapters?: EpisodeChapter[];
+        error?: string;
+        code?: string;
+      };
+      if (!res.ok || !data.ok || !data.chapters) {
+        if (data.code === "MISSING_API_KEY") {
+          setSettingsTab("llm");
+          handleSettingsDialogOpenChange(true);
+        }
+        toaster.error(data.error ?? "AI 章节划分失败");
+        return;
+      }
+      setEpisodes((prev) =>
+        prev.map((ep) => (ep.id === epId ? { ...ep, chapters: data.chapters } : ep))
+      );
+      toaster.success(`已通过 AI 划分 ${data.chapters.length} 个章节`);
+    } catch (err) {
+      toaster.error(err instanceof Error ? err.message : "AI 章节划分失败");
+    } finally {
+      setGeneratingChaptersEpId((cur) => (cur === epId ? null : cur));
+    }
+  }
+
+  function handleCopyEpisodeMarkdown() {
+    const md = buildEpisodeMarkdown(
+      currentEpisode,
+      notes.filter((n) => n.epId === currentEpisode.id)
+    );
+    navigator.clipboard?.writeText(md).catch(() => {});
+    toaster.success("已复制整集 Markdown 到剪贴板");
+  }
+
+  async function handleStartOrToggleRefine(epId: string, startOnly = false) {
+    if (!isBrowserBackendEnabled()) return;
+    const current = refineJobs[epId];
+    if (current?.status === "running" && !startOnly) {
+      const res = await fetch(`/api/episodes/${encodeURIComponent(epId)}/refine`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "pause" }),
+      }).catch(() => null);
+      if (res?.ok) {
+        const data = (await res.json()) as { job?: RefineJobState };
+        if (data.job) {
+          setRefineJobs((prev) => ({ ...prev, [epId]: data.job! }));
+        }
+      }
+      return;
+    }
+    if (current?.status === "paused") {
+      const res = await fetch(`/api/episodes/${encodeURIComponent(epId)}/refine`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resume" }),
+      }).catch(() => null);
+      if (res?.ok) {
+        const data = (await res.json()) as { job?: RefineJobState };
+        if (data.job) {
+          setRefineJobs((prev) => ({ ...prev, [epId]: data.job! }));
+        }
+      }
+      return;
+    }
+    const target = episodes.find((e) => e.id === epId);
+    const res = await fetch(`/api/episodes/${encodeURIComponent(epId)}/refine`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ playheadSec: target?.positionSec ?? 0 }),
+    }).catch(() => null);
+    if (res?.ok) {
+      const data = (await res.json()) as { job?: RefineJobState };
+      if (data.job) {
+        setRefineJobs((prev) => ({ ...prev, [epId]: data.job! }));
+      }
     }
   }
 
@@ -3776,7 +3910,11 @@ export function ArbokApp({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
-          body: JSON.stringify({ force, translationPair: effectivePair }),
+          body: JSON.stringify({
+            force,
+            translationPair: effectivePair,
+            playheadSec: target.positionSec ?? 0,
+          }),
         }
       );
       if (!res.body) throw new Error("未收到翻译流响应");
@@ -3836,6 +3974,9 @@ export function ArbokApp({
             );
           }
           setSubtitleMode("bilingual");
+          if (settings.translationStyle === "refined" && isBrowserBackendEnabled()) {
+            void handleStartOrToggleRefine(epId, true);
+          }
           if ((ev.missingCount ?? 0) > 0) {
             toaster.warning(
               `已完成部分翻译，仍有 ${ev.missingCount} 句未译（可再次点击「翻译双语字幕」自动补齐）`
@@ -3941,6 +4082,205 @@ export function ArbokApp({
     settings.translationPair,
     keyStatus.llmKeys,
   ]);
+
+  // Restore persisted sidebar width
+  useEffect(() => {
+    let rafId = 0;
+    try {
+      const saved = Number(window.localStorage.getItem("arbok:sidebar-width"));
+      if (Number.isFinite(saved) && saved >= 216 && saved <= 360) {
+        rafId = window.requestAnimationFrame(() => setSidebarWidth(saved));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  // Fetch initial aligner status & poll while downloading
+  useEffect(() => {
+    if (!hydrated || !isBrowserBackendEnabled()) return;
+    let active = true;
+    const poll = () => {
+      void fetch("/api/asr/aligner")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { aligner?: ForcedAlignerStatus } | null) => {
+          if (active && data?.aligner) setAlignerStatus(data.aligner);
+        })
+        .catch(() => {});
+    };
+    poll();
+    if (alignerStatus?.status !== "downloading") {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(poll, 1800);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [hydrated, alignerStatus?.status]);
+
+  // Poll active listen-while-polishing (边听边精修) job and merge refined translations smoothly
+  const activeRefineJob = refineJobs[currentEpisode.id] ?? null;
+  useEffect(() => {
+    if (
+      !hydrated ||
+      !isBrowserBackendEnabled() ||
+      activeRefineJob?.status !== "running"
+    ) {
+      return;
+    }
+    const epId = currentEpisode.id;
+    const timer = window.setInterval(() => {
+      void fetch(`/api/episodes/${encodeURIComponent(epId)}/refine`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            data: {
+              job?: RefineJobState | null;
+              transcript?: Episode["transcript"];
+            } | null
+          ) => {
+            if (!data) return;
+            if (data.job) {
+              setRefineJobs((prev) => ({ ...prev, [epId]: data.job! }));
+            }
+            if (Array.isArray(data.transcript) && data.transcript.length > 0) {
+              setEpisodes((prev) =>
+                prev.map((ep) =>
+                  ep.id === epId ? { ...ep, transcript: data.transcript! } : ep
+                )
+              );
+            }
+          }
+        )
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [hydrated, currentEpisode.id, activeRefineJob?.status]);
+
+  // Lazy-translate foreign episode title & foreign subscription show names via SQLite-cached /api/translate/titles
+  useEffect(() => {
+    if (!hydrated || !isBrowserBackendEnabled()) return;
+    const batch: Array<{ text: string; episodeId?: string }> = [];
+
+    if (
+      viewMode === "player" &&
+      !currentEpisode.titleZh &&
+      needsChineseTranslation(currentEpisode.title) &&
+      !requestedZhSetRef.current.has(currentEpisode.title)
+    ) {
+      batch.push({ text: currentEpisode.title, episodeId: currentEpisode.id });
+    }
+
+    if (!settings.keepOriginalShowNames) {
+      for (const sub of subscriptions) {
+        if (
+          !sub.userRenamed &&
+          needsChineseTranslation(sub.name) &&
+          !requestedZhSetRef.current.has(sub.name)
+        ) {
+          batch.push({ text: sub.name });
+        }
+      }
+    }
+
+    if (batch.length === 0) return;
+    for (const item of batch) requestedZhSetRef.current.add(item.text);
+
+    void fetch("/api/translate/titles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: batch, targetLang: "zh-CN" }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { translations?: Record<string, string> } | null) => {
+        if (data?.translations && Object.keys(data.translations).length > 0) {
+          setZhTranslations((prev) => ({ ...prev, ...data.translations }));
+        }
+      })
+      .catch(() => {});
+  }, [
+    hydrated,
+    viewMode,
+    currentEpisode.id,
+    currentEpisode.title,
+    currentEpisode.titleZh,
+    settings.keepOriginalShowNames,
+    subscriptions,
+  ]);
+
+  // Global S shortcut in player mode to grab current quote into notes
+  useEffect(() => {
+    if (viewMode !== "player") return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        (e.target as HTMLElement | null)?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === "s" || e.key === "S") {
+        const seg =
+          currentEpisode.transcript.find(
+            (s) =>
+              currentEpisode.positionSec >= s.start &&
+              currentEpisode.positionSec < s.end
+          ) ?? currentEpisode.transcript[0];
+        if (!seg) return;
+        e.preventDefault();
+        handleSaveNote(currentEpisode.id, seg.id, seg.zh?.trim() || seg.orig);
+        setRightTab("notes");
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, currentEpisode.id, currentEpisode.positionSec, currentEpisode.transcript]);
+
+  function handleStartSidebarResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(216, Math.min(360, Math.round(startW + (ev.clientX - startX))));
+      setSidebarWidth(next);
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      const finalW = Math.max(216, Math.min(360, Math.round(startW + (ev.clientX - startX))));
+      setSidebarWidth(finalW);
+      try {
+        window.localStorage.setItem("arbok:sidebar-width", String(finalW));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  const displaySubscriptions = useMemo(
+    () =>
+      subscriptions.map((sub) => ({
+        ...sub,
+        name: resolveShowDisplayName(sub.name, {
+          keepOriginal: Boolean(settings.keepOriginalShowNames),
+          translatedMap: zhTranslations,
+          userRenamed: sub.userRenamed,
+        }),
+      })),
+    [subscriptions, settings.keepOriginalShowNames, zhTranslations]
+  );
 
   async function handleGenerateGuide(epId: string) {
     const target = episodes.find((e) => e.id === epId);
@@ -4473,7 +4813,9 @@ export function ArbokApp({
         {!sidebarCollapsed && !(pipActive && pipMode === "desktop") && (
           <aside
             aria-label="主导航栏"
-            className="flex w-[232px] shrink-0 flex-col border-r border-[var(--ui-border)] bg-[var(--arbok-sidebar)] backdrop-blur-xl"
+            data-testid="arbok-sidebar"
+            style={{ width: `${sidebarWidth}px` }}
+            className="relative flex shrink-0 flex-col border-r border-[var(--ui-border)] bg-[var(--arbok-sidebar)] backdrop-blur-xl"
           >
             <div
               className="arbok-drag-region h-9 shrink-0"
@@ -4651,17 +4993,17 @@ export function ArbokApp({
                     };
 
                     if (folders.length === 0) {
-                      return subscriptions.map(renderSubItem);
+                      return displaySubscriptions.map(renderSubItem);
                     }
 
-                    const uncategorizedSubs = subscriptions.filter(
+                    const uncategorizedSubs = displaySubscriptions.filter(
                       (s) => !s.folderId || !validFolderIds.has(s.folderId)
                     );
 
                     return (
                       <div className="flex flex-col gap-1">
                         {folders.map((folder) => {
-                          const folderSubs = subscriptions.filter(
+                          const folderSubs = displaySubscriptions.filter(
                             (s) => s.folderId === folder.id
                           );
                           const isCollapsed = Boolean(collapsedFolders[folder.id]);
@@ -4795,6 +5137,23 @@ export function ArbokApp({
                 )}
               </Button>
             </div>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖拽调整左侧栏宽度"
+              data-testid="sidebar-resize-handle"
+              title="拖拽调整侧边栏宽度（双击恢复默认）"
+              onPointerDown={handleStartSidebarResize}
+              onDoubleClick={() => {
+                setSidebarWidth(232);
+                try {
+                  window.localStorage.setItem("arbok:sidebar-width", "232");
+                } catch {
+                  // ignore
+                }
+              }}
+              className="absolute top-0 -right-1 z-20 h-full w-2 cursor-col-resize transition-colors hover:bg-[var(--ui-ring-border)]/35"
+            />
           </aside>
         )}
 
@@ -4987,7 +5346,40 @@ export function ArbokApp({
                 setSettingsTab("asr");
                 handleSettingsDialogOpenChange(true);
               }}
+              onOpenSubtitleSettings={() => {
+                setSettingsTab("subtitles");
+                handleSettingsDialogOpenChange(true);
+              }}
               onOpenExport={() => setExportDialogOpen(true)}
+              titleZh={currentEpisode.titleZh ?? zhTranslations[currentEpisode.title]}
+              generatingChapters={generatingChaptersEpId === currentEpisode.id}
+              onGenerateChapters={handleGenerateChapters}
+              onCopyMarkdown={handleCopyEpisodeMarkdown}
+              onToggleRead={handleToggleRead}
+              onUnsubscribeChannel={(subId) => void handleUnsubscribeMany([subId])}
+              onSubtitleZhFontSizeChange={(subtitleZhFontSize) =>
+                persistSettingsPatch({ subtitleZhFontSize })
+              }
+              onSubtitleOrigFontSizeChange={(subtitleOrigFontSize) =>
+                persistSettingsPatch({ subtitleOrigFontSize })
+              }
+              onVideoSubtitleStyleChange={(videoSubtitleStyle) =>
+                persistSettingsPatch({ videoSubtitleStyle })
+              }
+              onResetSubtitleOverlay={() =>
+                persistSettingsPatch({
+                  subtitleZhFontSize: DEFAULT_APP_SETTINGS.subtitleZhFontSize,
+                  subtitleOrigFontSize: DEFAULT_APP_SETTINGS.subtitleOrigFontSize,
+                  subtitleDisplayMode: "bilingual",
+                  videoSubtitleStyle: "translucent",
+                  subtitleOverlayX: 50,
+                  subtitleOverlayY: 84,
+                })
+              }
+              refineJob={activeRefineJob}
+              onToggleRefinePause={() =>
+                void handleStartOrToggleRefine(currentEpisode.id)
+              }
               />
             </div>
           )}
@@ -5007,6 +5399,8 @@ export function ArbokApp({
               localAiClis={localAiClis}
               localModels={localModels}
               asrModelDownloads={asrModelDownloads}
+              alignerStatus={alignerStatus}
+              onStartAlignerDownload={handleStartAlignerDownload}
               localTtsModels={localTtsModels}
               cacheUsedMb={cacheUsedMb}
               storageUsage={storageUsage}

@@ -8,6 +8,7 @@ import type {
   AppSettings,
   ChatMessage,
   Episode,
+  EpisodeChapter,
   GuideTemplateId,
   LlmProviderId,
   TranscriptSegment,
@@ -25,10 +26,32 @@ import {
   getEpisodeById,
   saveAiGuide,
   saveSegmentTranslations,
+  updateEpisodeChapters,
 } from "./db";
+import {
+  PIECE_MARK,
+  buildSentenceGroups,
+  formatCharBudgets,
+  splitPieces,
+} from "./cue-split";
 import { resolveBinary } from "./env";
+import {
+  extractCandidateTerms,
+  formatGlossaryPromptLines,
+  loadEpisodeGlossary,
+  loadShowGlossary,
+  mergeIntoShowGlossary,
+  saveEpisodeGlossary,
+} from "./glossary";
 import { getSecret } from "./keychain";
+import { proofreadEpisodeProperNouns } from "./proofread";
 import { proxyFetch } from "./proxy";
+import { buildPlayheadPriorityChunks } from "./translate-queue";
+import {
+  loadEpisodeTranslationMemory,
+  lookupTranslationMemory,
+  recordTranslationMemory,
+} from "./translation-memory";
 
 export interface LlmRuntimeConfig {
   provider: LlmProviderId;
@@ -91,7 +114,7 @@ export function resolveLlmConfig(
   };
 }
 
-function assertKeyPresent(cfg: LlmRuntimeConfig): void {
+export function assertKeyPresent(cfg: LlmRuntimeConfig): void {
   if (cfg.requiresKey && !cfg.apiKey) {
     throw new MissingApiKeyError(cfg.provider);
   }
@@ -682,6 +705,8 @@ export async function translateEpisodeTranscript(
   options?: {
     force?: boolean;
     translationPair?: TranslationPairId;
+    playheadSec?: number;
+    enableLlmProofread?: boolean;
     batchSize?: number;
     contextWindow?: number;
     concurrency?: number;
@@ -708,7 +733,7 @@ export async function translateEpisodeTranscript(
     options?.translationPair ?? settings.translationPair
   );
 
-  const all = ep.transcript;
+  let all = ep.transcript;
   if (pairPreset.id === "off") {
     const cached = all.filter((s) => Boolean(s.zh?.trim())).length;
     return {
@@ -719,17 +744,69 @@ export async function translateEpisodeTranscript(
       segments: all,
     };
   }
+
+  // Load show-level & episode-level glossaries and extract candidate terms
+  const showGlossary = loadShowGlossary(ep.subId);
+  let episodeGlossary = loadEpisodeGlossary(episodeId);
+  const candidateTerms = extractCandidateTerms(all);
+  if (!episodeGlossary && candidateTerms.length > 0) {
+    episodeGlossary = {
+      v: 1,
+      terms: candidateTerms.map((src) => ({ src })),
+      speakers: [],
+    };
+    saveEpisodeGlossary(episodeId, episodeGlossary);
+    if (ep.subId) {
+      mergeIntoShowGlossary(ep.subId, episodeId, episodeGlossary.terms);
+    }
+  }
+
+  // Deterministic 257-term AI lexicon proper-noun correction before translation
+  const proofreadRes = await proofreadEpisodeProperNouns({
+    episodeId,
+    title: ep.title,
+    segments: all,
+    showGlossary,
+    episodeGlossary,
+    signal: options?.signal,
+  });
+  if (proofreadRes.changedIds.length > 0) {
+    all = proofreadRes.updatedSegments;
+  }
+
   const force = options?.force ?? false;
+  const targetLangKey = pairPreset.id;
+  const tm = force ? {} : loadEpisodeTranslationMemory(episodeId, targetLangKey);
   const pendingIndices: number[] = [];
   const translatedIdsSet = new Set<number>();
+  const tmRecovered: Array<{ id: number; zh: string }> = [];
 
   all.forEach((seg, idx) => {
     if (!force && seg.zh?.trim()) {
       translatedIdsSet.add(seg.id);
+    } else if (!force) {
+      const hit = lookupTranslationMemory(tm, seg.orig);
+      if (hit?.t?.trim()) {
+        translatedIdsSet.add(seg.id);
+        tmRecovered.push({ id: seg.id, zh: hit.t.trim() });
+        seg.zh = hit.t.trim();
+      } else {
+        pendingIndices.push(idx);
+      }
     } else {
       pendingIndices.push(idx);
     }
   });
+
+  if (tmRecovered.length > 0) {
+    saveSegmentTranslations(episodeId, tmRecovered);
+    options?.onBatch?.({
+      segments: tmRecovered,
+      completed: Math.min(all.length, translatedIdsSet.size),
+      total: all.length,
+      fromCache: true,
+    });
+  }
 
   const cachedCount = translatedIdsSet.size;
 
@@ -761,6 +838,40 @@ export async function translateEpisodeTranscript(
   );
   assertKeyPresent(cfg);
 
+  // Optional LLM proper-noun proofreading pass for machine ASR transcripts
+  if (options?.enableLlmProofread && all.length >= 8 && !options?.signal?.aborted) {
+    const llmProof = await proofreadEpisodeProperNouns({
+      episodeId,
+      title: ep.title,
+      segments: all,
+      showGlossary,
+      episodeGlossary,
+      signal: options?.signal,
+      callLlm: (system, user) =>
+        completeLlm(
+          cfg,
+          [
+            { role: "system", content: system },
+            { role: "user", content: user },
+          ],
+          {
+            temperature: 0.1,
+            timeoutMs: 25_000,
+            fetchImpl: options?.fetchImpl,
+            signal: options?.signal,
+          }
+        ),
+    });
+    if (llmProof.changedIds.length > 0) {
+      all = llmProof.updatedSegments;
+    }
+  }
+
+  const glossaryBlock = formatGlossaryPromptLines(
+    showGlossary,
+    episodeGlossary,
+    `${ep.title} ${ep.channel} ${ep.description ?? ""}`
+  );
   const batchSize = options?.batchSize ?? 12;
   const contextWindow = options?.contextWindow ?? 2;
   const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 3));
@@ -785,24 +896,57 @@ export async function translateEpisodeTranscript(
     const nextContext = all
       .slice(lastIdx + 1, Math.min(all.length, lastIdx + 1 + contextWindow))
       .map((s) => s.orig);
-    const targets = indices.map((i) => ({ id: all[i].id, text: all[i].orig }));
+
+    // Full-sentence merging on pass 1; line-by-line on backfill passes
+    const groups =
+      backfillAttempt === 0
+        ? buildSentenceGroups(all, indices)
+        : indices.map((idx) => ({
+            primaryId: all[idx].id,
+            indices: [idx],
+            ids: [all[idx].id],
+            sources: [all[idx].orig.trim()],
+            joinedSource: all[idx].orig.trim(),
+            startSec: all[idx].start,
+            endSec: all[idx].end,
+          }));
+
+    const hasMergedGroup = groups.some((g) => g.ids.length > 1);
+    const targets = groups.map((g) => ({
+      id: g.primaryId,
+      text: g.joinedSource,
+    }));
+    const groupByPrimaryId = new Map(groups.map((g) => [g.primaryId, g]));
     const targetIdSet = new Set(targets.map((t) => t.id));
     const origById = new Map(targets.map((t) => [t.id, t.text]));
+    const budgetLine = formatCharBudgets(groups);
 
     const strictNote =
       backfillAttempt > 0
         ? `【补漏要求】以下 ${targets.length} 条是上一轮遗漏的句子，必须 100% 逐条翻译，返回恰好 ${targets.length} 条记录，绝不可跳过任何一条 id。`
         : `必须严格一对一返回 targets 中全部 ${targets.length} 条 id，不可合并、不可跳过或遗漏任何一条。`;
 
-    const prompt = [
+    const promptParts = [
       `你是专业播客与技术视频字幕译者。请将 targets 数组中的每句原文（源语言：${pairPreset.sourceLabel}）翻译为${pairPreset.targetLabel}。`,
       "必须参考 prevContext 和 nextContext 保持代词指代、口语断句和专业术语连贯，但只翻译 targets 中的句子。",
+      ...(hasMergedGroup
+        ? [
+            `若某条 text 内含分隔符「${PIECE_MARK}」，请先按完整一句自然通顺地翻译，再在自然停顿处保留完全相同数量的「${PIECE_MARK}」分隔，以便准确拆回各行字幕。`,
+          ]
+        : []),
+      ...(budgetLine
+        ? [
+            `快语速字数预算（${budgetLine}）：对列出的 id 请尽量控制在对应中文字数内，表达精炼但不丢失事实。`,
+          ]
+        : []),
+      ...(glossaryBlock ? [`节目与 AI 领域术语表（请保持译名一致）：\n${glossaryBlock}`] : []),
       strictNote,
       '仅返回严格 JSON：{"translations":[{"id":数字,"zh":"译文"}]}，不要包含额外解释。',
       JSON.stringify({ prevContext, targets, nextContext }),
-    ].join("\n\n");
+    ];
+    const prompt = promptParts.join("\n\n");
 
-    let valid: Array<{ id: number; zh: string }> = [];
+    let validGroups: Array<{ id: number; zh: string }> = [];
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (options?.signal?.aborted) return;
       try {
@@ -824,7 +968,7 @@ export async function translateEpisodeTranscript(
             signal: options?.signal,
           }
         );
-        valid = parseTranslationItems(
+        validGroups = parseTranslationItems(
           raw,
           targets,
           targetIdSet,
@@ -832,7 +976,7 @@ export async function translateEpisodeTranscript(
           pairPreset.targetIsChinese,
           allowEchoFallback
         );
-        if (valid.length > 0) break;
+        if (validGroups.length > 0) break;
         if (attempt < maxAttempts - 1 && !options?.signal?.aborted) {
           await new Promise((r) => setTimeout(r, 300));
         }
@@ -850,20 +994,47 @@ export async function translateEpisodeTranscript(
       }
     }
 
-    if (valid.length > 0) {
-      saveSegmentTranslations(episodeId, valid);
-      for (const item of valid) {
-        if (!translatedIdsSet.has(item.id)) {
-          translatedIdsSet.add(item.id);
-          translatedNow += 1;
-        }
+    if (validGroups.length > 0) {
+      const expanded: Array<{ id: number; zh: string; orig: string }> = [];
+      for (const item of validGroups) {
+        const grp = groupByPrimaryId.get(item.id);
+        if (!grp) continue;
+        const pieces = splitPieces(item.zh, grp.sources);
+        grp.ids.forEach((segId, idx) => {
+          const piece = (pieces[idx] ?? "").trim();
+          if (piece) {
+            expanded.push({
+              id: segId,
+              zh: piece,
+              orig: grp.sources[idx] ?? "",
+            });
+          }
+        });
       }
-      options?.onBatch?.({
-        segments: valid,
-        completed: Math.min(all.length, translatedIdsSet.size),
-        total: all.length,
-        fromCache: false,
-      });
+
+      if (expanded.length > 0) {
+        saveSegmentTranslations(
+          episodeId,
+          expanded.map((e) => ({ id: e.id, zh: e.zh }))
+        );
+        recordTranslationMemory(
+          episodeId,
+          targetLangKey,
+          expanded.map((e) => ({ orig: e.orig, zh: e.zh, quality: "fast" }))
+        );
+        for (const item of expanded) {
+          if (!translatedIdsSet.has(item.id)) {
+            translatedIdsSet.add(item.id);
+            translatedNow += 1;
+          }
+        }
+        options?.onBatch?.({
+          segments: expanded.map((e) => ({ id: e.id, zh: e.zh })),
+          completed: Math.min(all.length, translatedIdsSet.size),
+          total: all.length,
+          fromCache: false,
+        });
+      }
     }
   }
 
@@ -876,10 +1047,12 @@ export async function translateEpisodeTranscript(
     allowEchoFallback: boolean
   ): Promise<void> {
     if (indices.length === 0 || options?.signal?.aborted) return;
-    const chunks: number[][] = [];
-    for (let i = 0; i < indices.length; i += chunkSize) {
-      chunks.push(indices.slice(i, i + chunkSize));
-    }
+    const chunks = buildPlayheadPriorityChunks(
+      all,
+      indices,
+      chunkSize,
+      backfillAttempt === 0 ? options?.playheadSec : undefined
+    );
     let cursor = 0;
     const workerCount = Math.max(1, Math.min(workerLimit, chunks.length));
     await Promise.all(
@@ -898,7 +1071,7 @@ export async function translateEpisodeTranscript(
     );
   }
 
-  // Pass 1: translate all main batches concurrently without blocking workers on nested retries.
+  // Pass 1: playhead-prioritized concurrent batches with full-sentence grouping
   await runChunkPass(pendingIndices, batchSize, concurrency, 0, 3, false);
 
   // Pass 2: concurrently backfill any lines skipped or echoed in pass 1.
@@ -1279,4 +1452,82 @@ export async function streamEpisodeChat(
   appendChatMessage(episodeId, assistantMessage);
 
   return { userMessage, assistantMessage };
+}
+
+export async function generateEpisodeChapters(
+  episodeId: string,
+  options?: { fetchImpl?: typeof fetch; signal?: AbortSignal }
+): Promise<EpisodeChapter[]> {
+  const ep = getEpisodeById(episodeId);
+  if (!ep) throw new Error(`未找到单集 ${episodeId}`);
+  if (ep.transcript.length === 0) {
+    throw new Error("该单集尚无字幕，请先获取或转写字幕后再划分章节");
+  }
+
+  const settings = getAppSettings();
+  const guideProvider =
+    settings.llmGuideProvider && settings.llmGuideProvider !== "default"
+      ? settings.llmGuideProvider
+      : settings.llmProvider;
+  const cfg = resolveLlmConfig(
+    guideProvider !== settings.llmProvider ? { provider: guideProvider } : undefined,
+    settings
+  );
+  assertKeyPresent(cfg);
+
+  const lines = ep.transcript
+    .map((s) => `[${Math.floor(s.start)}s] ${s.zh?.trim() || s.orig}`)
+    .join("\n")
+    .slice(0, 100_000);
+
+  const raw = await completeLlm(
+    cfg,
+    [
+      {
+        role: "system",
+        content:
+          "你是播客与视频章节划分助手。按话题转折划分 5–12 个精炼中文章节，标题不超过 18 个字、不要加序号，返回严格 JSON：{\"chapters\":[{\"start\":整数秒,\"title\":\"章节标题\"}]}。",
+      },
+      {
+        role: "user",
+        content: `节目标题：${ep.title}\n总时长：${ep.durationSec} 秒\n\n带时间戳文稿：\n${lines}`,
+      },
+    ],
+    {
+      temperature: 0.2,
+      jsonMode: true,
+      timeoutMs: 45_000,
+      fetchImpl: options?.fetchImpl,
+      signal: options?.signal,
+    }
+  );
+
+  const parsed = extractJsonObject(raw) as {
+    chapters?: Array<{ start?: number | string; title?: string }>;
+  };
+  const rawList = Array.isArray(parsed?.chapters) ? parsed.chapters : [];
+  const chapters: EpisodeChapter[] = rawList
+    .map((item) => ({
+      start: Math.max(0, Math.round(parseTimestampSec(item.start))),
+      title: String(item.title ?? "").trim().slice(0, 60),
+      source: "ai" as const,
+    }))
+    .filter((c) => c.title.length > 0 && (ep.durationSec <= 0 || c.start < ep.durationSec))
+    .sort((a, b) => a.start - b.start);
+
+  const deduped: EpisodeChapter[] = [];
+  for (const ch of chapters) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs(ch.start - prev.start) < 5) continue;
+    deduped.push(ch);
+  }
+  if (deduped.length === 0) {
+    throw new Error("AI 未能解析出有效章节，请重试");
+  }
+  if (deduped[0].start > 5) {
+    deduped[0] = { ...deduped[0], start: 0 };
+  }
+
+  updateEpisodeChapters(episodeId, deduped);
+  return deduped;
 }
