@@ -72,6 +72,9 @@ import { getUiCopy, resolveUiLocale } from "@/lib/arbok/i18n";
 import {
   canResumePausedTtsAudio,
   evaluateTtsSync,
+  normalizeSubtitleFontPct,
+  SUBTITLE_FONT_PCT_MAX,
+  SUBTITLE_FONT_PCT_MIN,
 } from "@/lib/arbok/tts-sync";
 import {
   needsChineseTranslation,
@@ -227,6 +230,10 @@ function normalizeAppSettings(raw?: Partial<AppSettings>): AppSettings {
     merged.cloudTtsBaseUrl =
       "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
   }
+  merged.subtitleZhFontSize = normalizeSubtitleFontPct(merged.subtitleZhFontSize);
+  merged.subtitleOrigFontSize = normalizeSubtitleFontPct(
+    merged.subtitleOrigFontSize
+  );
   return merged;
 }
 
@@ -1074,7 +1081,8 @@ export function ArbokApp({
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      const target = event.target as HTMLElement | null;
+      const target =
+        event.target instanceof Element ? event.target : null;
       const inInteractive = Boolean(
         target?.closest(
           'input, textarea, select, button, a, [contenteditable="true"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="slider"], [role="combobox"], [role="listbox"], [role="menuitem"], [role="dialog"], [role="alertdialog"]'
@@ -1128,6 +1136,35 @@ export function ArbokApp({
         } else if (listSearchRef.current) {
           listSearchRef.current.focus();
         }
+        return;
+      }
+
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        viewMode === "player" &&
+        (event.key === "=" || event.key === "+" || event.key === "-")
+      ) {
+        event.preventDefault();
+        const delta = event.key === "-" ? -10 : 10;
+        const nextZh = Math.max(
+          SUBTITLE_FONT_PCT_MIN,
+          Math.min(
+            SUBTITLE_FONT_PCT_MAX,
+            normalizeSubtitleFontPct(settings.subtitleZhFontSize) + delta
+          )
+        );
+        const nextOrig = Math.max(
+          SUBTITLE_FONT_PCT_MIN,
+          Math.min(
+            SUBTITLE_FONT_PCT_MAX,
+            normalizeSubtitleFontPct(settings.subtitleOrigFontSize) + delta
+          )
+        );
+        persistSettingsPatch({
+          subtitleZhFontSize: nextZh,
+          subtitleOrigFontSize: nextOrig,
+        });
         return;
       }
 
@@ -3194,8 +3231,16 @@ export function ArbokApp({
       llmProvider: settings.llmProvider,
       llmModel: settings.llmModel,
       llmBaseUrl: settings.llmBaseUrl,
+      llmChatProvider: settings.llmChatProvider,
+      llmChatModel: settings.llmChatModel,
+      llmNotesProvider: settings.llmNotesProvider,
+      llmNotesModel: settings.llmNotesModel,
       llmGuideProvider: settings.llmGuideProvider,
+      llmGuideModel: settings.llmGuideModel,
+      llmChaptersProvider: settings.llmChaptersProvider,
+      llmChaptersModel: settings.llmChaptersModel,
       llmTranslateProvider: settings.llmTranslateProvider,
+      llmTranslateModel: settings.llmTranslateModel,
       translationStyle: settings.translationStyle,
       localAiConfigs: overrides?.localAiConfigs ?? settings.localAiConfigs,
     };
@@ -4691,15 +4736,16 @@ export function ArbokApp({
   }, [listSearch, remoteSearchResult, notes, episodes]);
 
   const chatModelOptions = useMemo(() => {
-    const defaultGuideProvider =
-      settings.llmGuideProvider && settings.llmGuideProvider !== "default"
-        ? settings.llmGuideProvider
+    const defaultChatProvider =
+      settings.llmChatProvider && settings.llmChatProvider !== "default"
+        ? settings.llmChatProvider
         : settings.llmProvider;
-    const defaultPreset = getLlmPreset(defaultGuideProvider);
+    const defaultPreset = getLlmPreset(defaultChatProvider);
     const defaultModelName =
-      defaultGuideProvider === settings.llmProvider
+      settings.llmChatModel?.trim() ||
+      (defaultChatProvider === settings.llmProvider
         ? settings.llmModel || defaultPreset.defaultModel
-        : defaultPreset.defaultModel;
+        : defaultPreset.defaultModel);
 
     const opts: Array<{ value: string; label: string }> = [
       {
@@ -4932,6 +4978,13 @@ export function ArbokApp({
                         (e) => e.subId === sub.id
                       ).length;
                       const active = viewMode === "list" && activeNav === sub.id;
+                      const isSubPlaying = Boolean(
+                        currentEpisode &&
+                          currentEpisode.subId === sub.id &&
+                          (isPlaying ||
+                            ttsDubbingStatus === "speaking" ||
+                            ttsDubbingStatus === "catching_up")
+                      );
                       const subCover =
                         sub.coverUrl ??
                         episodes.find((e) => e.subId === sub.id && e.coverUrl)
@@ -4985,8 +5038,22 @@ export function ArbokApp({
                               </span>
                             </span>
                           </span>
-                          <span className="tabular-nums shrink-0 text-xs text-[var(--ui-muted-foreground)]">
-                            {count > 99 ? "99+" : count}
+                          <span className="flex shrink-0 items-center gap-2">
+                            {isSubPlaying && (
+                              <span
+                                data-testid="sub-playing-dots"
+                                aria-label="正在播放"
+                                title="正在播放"
+                                className="arbok-playing-dots"
+                              >
+                                <span aria-hidden="true" />
+                                <span aria-hidden="true" />
+                                <span aria-hidden="true" />
+                              </span>
+                            )}
+                            <span className="tabular-nums text-xs text-[var(--ui-muted-foreground)]">
+                              {count > 99 ? "99+" : count}
+                            </span>
                           </span>
                         </Button>
                       );

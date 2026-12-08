@@ -25,6 +25,7 @@ import {
   migrateLegacyCloudAsrSettings,
   migrateLegacyCloudTtsSettings,
 } from "@/lib/arbok/providers";
+import { normalizeSubtitleFontPct } from "@/lib/arbok/tts-sync";
 
 let cachedDb: DatabaseSync | null = null;
 let cachedPath: string | null = null;
@@ -1292,9 +1293,16 @@ export function getAppSettings(): AppSettings {
       // Ignore malformed legacy entries.
     }
   }
-  return migrateLegacyCloudTtsSettings(
+  const normalized = migrateLegacyCloudTtsSettings(
     migrateLegacyCloudAsrSettings(merged as unknown as AppSettings)
   );
+  normalized.subtitleZhFontSize = normalizeSubtitleFontPct(
+    normalized.subtitleZhFontSize
+  );
+  normalized.subtitleOrigFontSize = normalizeSubtitleFontPct(
+    normalized.subtitleOrigFontSize
+  );
+  return normalized;
 }
 
 export function saveAppSettings(patch: Partial<AppSettings>): AppSettings {

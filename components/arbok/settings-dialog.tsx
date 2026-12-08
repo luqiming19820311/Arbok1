@@ -91,7 +91,12 @@ import {
   isLocalAiProviderId,
 } from "@/lib/arbok/providers";
 import { UI_LANGUAGE_OPTIONS, getUiCopy } from "@/lib/arbok/i18n";
-import { computeOverlayFontPx } from "@/lib/arbok/tts-sync";
+import {
+  computeOverlayFontPx,
+  normalizeSubtitleFontPct,
+  SUBTITLE_FONT_PCT_MAX,
+  SUBTITLE_FONT_PCT_MIN,
+} from "@/lib/arbok/tts-sync";
 import { APP_VERSION } from "@/lib/arbok/version";
 import { ArbokLogo } from "./arbok-icons";
 import { ProviderIcon } from "./provider-icons";
@@ -247,6 +252,18 @@ function getDesktopBridge(): ArbokDesktopBridge | undefined {
     .arbokDesktop;
 }
 
+function dedupeNonEmptyStrings(values: Array<string | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const val of values) {
+    const trimmed = val?.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 const PROXY_MODES = [
   { value: "system", label: "跟随 macOS 系统代理（推荐）" },
   { value: "custom", label: "自定义 HTTP / SOCKS5 代理" },
@@ -332,7 +349,6 @@ export function SettingsDialog({
   const [showMoreLlmProviders, setShowMoreLlmProviders] = useState(true);
   const [editingLlmKey, setEditingLlmKey] = useState(false);
   const [showLlmAdvanced, setShowLlmAdvanced] = useState(true);
-  const [showPerTaskModels, setShowPerTaskModels] = useState(true);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
 
@@ -531,13 +547,38 @@ export function SettingsDialog({
     (p) => p.category === "vendor"
   );
 
+  const globalProviderOptions = LLM_PROVIDER_PRESETS.filter(
+    (p) => p.category !== "legacy"
+  ).map((p) => ({
+    value: p.id,
+    label: p.shortName,
+  }));
+
   const taskProviderOptions = [
-    { value: "default", label: `跟随默认（${defaultLlmPreset.shortName}）` },
-    ...LLM_PROVIDER_PRESETS.filter((p) => p.category !== "legacy").map((p) => ({
-      value: p.id,
-      label: p.shortName,
-    })),
+    { value: "default", label: `跟随全局默认 (${defaultLlmPreset.shortName})` },
+    ...globalProviderOptions,
   ];
+
+  function getProviderModelOptions(
+    providerId: LlmProviderId,
+    currentModel?: string
+  ): string[] {
+    const preset = getLlmPreset(providerId);
+    if (isLocalAiProviderId(providerId)) {
+      const { items } = getMergedCliModels(providerId);
+      return dedupeNonEmptyStrings([
+        ...items.map((item) => item.id),
+        preset.defaultModel,
+      ]);
+    }
+    return dedupeNonEmptyStrings([
+      providerId === settings.llmProvider ? settings.llmModel : undefined,
+      currentModel,
+      preset.defaultModel,
+      ...(preset.models ?? []),
+      ...(providerId === viewedProviderId ? fetchedModels : []),
+    ]);
+  }
 
   function getLocalCliStatus(id: LocalAiProviderId): LocalAiCliStatus {
     const found = localAiClis.find((item) => item.id === id);
@@ -723,11 +764,10 @@ export function SettingsDialog({
     (m) => m.id !== recommendedLocalAsr?.id
   );
 
-  const previewZhPx = computeOverlayFontPx(settings.subtitleZhFontSize, "zh");
-  const previewOrigPx = computeOverlayFontPx(
-    settings.subtitleOrigFontSize,
-    "orig"
-  );
+  const zhFontPct = normalizeSubtitleFontPct(settings.subtitleZhFontSize);
+  const origFontPct = normalizeSubtitleFontPct(settings.subtitleOrigFontSize);
+  const previewZhPx = computeOverlayFontPx(zhFontPct, "zh");
+  const previewOrigPx = computeOverlayFontPx(origFontPct, "orig");
   const previewOverlayClass =
     settings.videoSubtitleStyle === "outline"
       ? "arbok-sub-overlay-outline"
@@ -828,7 +868,7 @@ export function SettingsDialog({
             <div className="flex flex-col gap-4">
               <div
                 aria-label="字幕实时效果预览"
-                className="flex min-h-[144px] flex-col items-center justify-center rounded-xl bg-gradient-to-br from-[#181b24] via-[#1f2432] to-[#11131a] px-5 py-5 text-center text-white"
+                className="flex min-h-[130px] flex-col items-center justify-center rounded-xl bg-gradient-to-br from-[#2c3442] to-[#121418] px-5 py-5 text-center text-white"
               >
                 <div
                   className={`max-w-full ${previewOverlayClass} ${
@@ -841,27 +881,20 @@ export function SettingsDialog({
                     </div>
                   ) : (
                     <>
-                      {settings.subtitleDisplayMode !== "orig" && previewZhPx > 0 && (
+                      {settings.subtitleDisplayMode !== "orig" && (
                         <div
-                          className="font-semibold leading-[1.32] tracking-[0.015em] text-white antialiased"
+                          className="font-semibold leading-[1.38] text-white antialiased"
                           style={{ fontSize: `${previewZhPx}px` }}
                         >
                           视频，立刻就能看到。
                         </div>
                       )}
-                      {settings.subtitleDisplayMode !== "zh" && previewOrigPx > 0 && (
+                      {settings.subtitleDisplayMode !== "zh" && (
                         <div
-                          className="mt-1 leading-[1.38] text-white/90 antialiased"
+                          className="leading-[1.38] text-white/[0.88] antialiased"
                           style={{ fontSize: `${previewOrigPx}px` }}
                         >
                           videos right away.
-                        </div>
-                      )}
-                      {((settings.subtitleDisplayMode === "zh" && previewZhPx === 0) ||
-                        (settings.subtitleDisplayMode === "orig" && previewOrigPx === 0) ||
-                        (previewZhPx === 0 && previewOrigPx === 0)) && (
-                        <div className="text-xs text-white/60">
-                          当前字号为 0%，字幕文字已隐藏
                         </div>
                       )}
                     </>
@@ -896,7 +929,7 @@ export function SettingsDialog({
 
               <div className="flex flex-col gap-3 rounded-lg border border-[var(--ui-border)] bg-[var(--arbok-surface)] p-3.5">
                 <div className="text-xs font-semibold text-[var(--ui-foreground)]">
-                  字号调节（0% – 100%）
+                  字号调节（{SUBTITLE_FONT_PCT_MIN}% – {SUBTITLE_FONT_PCT_MAX}%）
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="w-10 shrink-0 text-xs text-[var(--ui-muted-foreground)]">
@@ -905,10 +938,10 @@ export function SettingsDialog({
                   <div className="flex-1">
                     <Slider
                       className="arbok-compact-slider"
-                      min={0}
-                      max={100}
+                      min={SUBTITLE_FONT_PCT_MIN}
+                      max={SUBTITLE_FONT_PCT_MAX}
                       step={5}
-                      value={settings.subtitleZhFontSize}
+                      value={zhFontPct}
                       onValueChange={(next) => {
                         const val = Array.isArray(next) ? next[0] : next;
                         onUpdateSettings({ subtitleZhFontSize: val });
@@ -922,8 +955,8 @@ export function SettingsDialog({
                       </SliderControl>
                     </Slider>
                   </div>
-                  <span className="tabular-nums w-10 text-right text-xs text-[var(--ui-muted-foreground)]">
-                    {settings.subtitleZhFontSize}%
+                  <span className="tabular-nums w-11 text-right text-xs text-[var(--ui-muted-foreground)]">
+                    {zhFontPct}%
                   </span>
                 </div>
                 <div className="flex items-center gap-3">
@@ -933,10 +966,10 @@ export function SettingsDialog({
                   <div className="flex-1">
                     <Slider
                       className="arbok-compact-slider"
-                      min={0}
-                      max={100}
+                      min={SUBTITLE_FONT_PCT_MIN}
+                      max={SUBTITLE_FONT_PCT_MAX}
                       step={5}
-                      value={settings.subtitleOrigFontSize}
+                      value={origFontPct}
                       onValueChange={(next) => {
                         const val = Array.isArray(next) ? next[0] : next;
                         onUpdateSettings({ subtitleOrigFontSize: val });
@@ -950,8 +983,8 @@ export function SettingsDialog({
                       </SliderControl>
                     </Slider>
                   </div>
-                  <span className="tabular-nums w-10 text-right text-xs text-[var(--ui-muted-foreground)]">
-                    {settings.subtitleOrigFontSize}%
+                  <span className="tabular-nums w-11 text-right text-xs text-[var(--ui-muted-foreground)]">
+                    {origFontPct}%
                   </span>
                 </div>
               </div>
@@ -2154,107 +2187,335 @@ export function SettingsDialog({
                 )}
               </div>
 
-              <div className="flex flex-col gap-2">
-                <Button
-                  className="h-7 w-fit gap-1 border-transparent bg-transparent px-1 text-xs text-[var(--ui-muted-foreground)]"
-                  onClick={() => setShowPerTaskModels((v) => !v)}
-                >
-                  {showPerTaskModels ? (
-                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
-                  ) : (
-                    <ChevronDownIcon className="size-3.5" aria-hidden="true" />
-                  )}
-                  <span>问答和翻译分别用不同模型</span>
-                </Button>
+              {(() => {
+                const defaultModelList = getProviderModelOptions(
+                  settings.llmProvider,
+                  settings.llmModel
+                );
+                const effectiveGlobalModel =
+                  settings.llmModel?.trim() || defaultLlmPreset.defaultModel;
+                const defaultModelItems = defaultModelList.map((m) => ({
+                  value: m,
+                  label: m,
+                }));
 
-                {showPerTaskModels && (
-                  <div className="flex flex-col gap-3 rounded-xl border border-[var(--ui-border)] bg-[var(--arbok-surface)] p-4">
-                    <Field className="arbok-field-row">
-                      <FieldLabel>问答和导读</FieldLabel>
-                      <Select
-                        items={taskProviderOptions}
-                        value={settings.llmGuideProvider ?? "default"}
-                        onValueChange={(next) => {
-                          if (next) {
-                            onUpdateSettings({
-                              llmGuideProvider: next as LlmProviderId | "default",
-                            });
-                          }
-                        }}
-                      >
-                        <SelectTrigger className="w-[210px]">
-                          <SelectValue />
-                          <ChevronDownIcon className="size-3.5" aria-hidden="true" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {taskProviderOptions.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>
-                              {opt.label}
-                              <SelectItemIndicator>
-                                <CheckIcon className="size-3.5" aria-hidden="true" />
-                              </SelectItemIndicator>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </Field>
+                const modelAllocationRows: Array<{
+                  key: string;
+                  title: string;
+                  desc: string;
+                  providerVal: LlmProviderId | "default";
+                  modelVal: string;
+                  ariaProvider: string;
+                  ariaModel: string;
+                  onProviderChange: (next: LlmProviderId | "default") => void;
+                  onModelChange: (next: string) => void;
+                }> = [
+                  {
+                    key: "chat",
+                    title: "问答",
+                    desc: "单集对话与跨播客研究",
+                    providerVal: settings.llmChatProvider ?? "default",
+                    modelVal: settings.llmChatModel ?? "",
+                    ariaProvider: "问答服务商",
+                    ariaModel: "问答模型",
+                    onProviderChange: (next) =>
+                      onUpdateSettings({
+                        llmChatProvider: next,
+                        llmChatModel: "",
+                      }),
+                    onModelChange: (next) =>
+                      onUpdateSettings({ llmChatModel: next }),
+                  },
+                  {
+                    key: "notes",
+                    title: "笔记",
+                    desc: "笔记的分析",
+                    providerVal: settings.llmNotesProvider ?? "default",
+                    modelVal: settings.llmNotesModel ?? "",
+                    ariaProvider: "笔记服务商",
+                    ariaModel: "笔记模型",
+                    onProviderChange: (next) =>
+                      onUpdateSettings({
+                        llmNotesProvider: next,
+                        llmNotesModel: "",
+                      }),
+                    onModelChange: (next) =>
+                      onUpdateSettings({ llmNotesModel: next }),
+                  },
+                  {
+                    key: "guide",
+                    title: "AI 导读",
+                    desc: "一句话总结与时间线",
+                    providerVal: settings.llmGuideProvider ?? "default",
+                    modelVal: settings.llmGuideModel ?? "",
+                    ariaProvider: "AI 导读服务商",
+                    ariaModel: "AI 导读模型",
+                    onProviderChange: (next) =>
+                      onUpdateSettings({
+                        llmGuideProvider: next,
+                        llmGuideModel: "",
+                      }),
+                    onModelChange: (next) =>
+                      onUpdateSettings({ llmGuideModel: next }),
+                  },
+                  {
+                    key: "chapters",
+                    title: "AI 章节",
+                    desc: "按文稿自动划分章节",
+                    providerVal: settings.llmChaptersProvider ?? "default",
+                    modelVal: settings.llmChaptersModel ?? "",
+                    ariaProvider: "AI 章节服务商",
+                    ariaModel: "AI 章节模型",
+                    onProviderChange: (next) =>
+                      onUpdateSettings({
+                        llmChaptersProvider: next,
+                        llmChaptersModel: "",
+                      }),
+                    onModelChange: (next) =>
+                      onUpdateSettings({ llmChaptersModel: next }),
+                  },
+                  {
+                    key: "translate",
+                    title: "字幕翻译",
+                    desc: "双语字幕快翻与后台精修",
+                    providerVal: settings.llmTranslateProvider ?? "default",
+                    modelVal: settings.llmTranslateModel ?? "",
+                    ariaProvider: "字幕翻译服务商",
+                    ariaModel: "字幕翻译模型",
+                    onProviderChange: (next) =>
+                      onUpdateSettings({
+                        llmTranslateProvider: next,
+                        llmTranslateModel: "",
+                      }),
+                    onModelChange: (next) =>
+                      onUpdateSettings({ llmTranslateModel: next }),
+                  },
+                ];
 
-                    <Field className="arbok-field-row">
-                      <FieldLabel>字幕翻译</FieldLabel>
-                      <Select
-                        items={taskProviderOptions}
-                        value={settings.llmTranslateProvider ?? "default"}
-                        onValueChange={(next) => {
-                          if (next) {
-                            onUpdateSettings({
-                              llmTranslateProvider: next as LlmProviderId | "default",
-                            });
-                          }
-                        }}
-                      >
-                        <SelectTrigger className="w-[210px]">
-                          <SelectValue />
-                          <ChevronDownIcon className="size-3.5" aria-hidden="true" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {taskProviderOptions.map((opt) => (
-                            <SelectItem key={opt.value} value={opt.value}>
-                              {opt.label}
-                              <SelectItemIndicator>
-                                <CheckIcon className="size-3.5" aria-hidden="true" />
-                              </SelectItemIndicator>
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </Field>
-
-                    <Field className="arbok-field-row">
-                      <div className="flex flex-col gap-0.5">
-                        <FieldLabel>翻译方式</FieldLabel>
-                        <FieldDescription>
-                          {(settings.translationStyle ?? "fast") === "fast"
-                            ? "按播放头优先队列快速出字，支持智能成句、术语注入与翻译记忆。"
-                            : "先快速出字再后台逐段精修（重写 / 评审 / 修订），并在字幕栏展示精修进度徽标。"}
-                        </FieldDescription>
+                return (
+                  <div className="flex flex-col gap-3">
+                    <div
+                      data-testid="llm-model-allocation-card"
+                      className="flex flex-col gap-2.5 rounded-xl border border-[var(--ui-border)] bg-[var(--arbok-surface)] p-4"
+                    >
+                      <div>
+                        <h3 className="text-sm font-semibold text-[var(--ui-foreground)]">
+                          各功能模型分配
+                        </h3>
+                        <p className="mt-0.5 text-xs leading-relaxed text-[var(--ui-muted-foreground)]">
+                          全局默认自动覆盖所有未单独指定的功能（含未来新增 AI 功能）；问答也可在聊天框里随时切换。
+                        </p>
                       </div>
-                      <SegmentedControl
-                        aria-label="翻译方式"
-                        value={settings.translationStyle ?? "fast"}
-                        onValueChange={(next) => {
-                          if (next === "fast" || next === "refined") {
-                            onUpdateSettings({ translationStyle: next });
-                          }
-                        }}
-                      >
-                        <SegmentedControlIndicator />
-                        <SegmentedControlItem value="fast">快速</SegmentedControlItem>
-                        <SegmentedControlItem value="refined">边听边精修</SegmentedControlItem>
-                      </SegmentedControl>
-                    </Field>
+
+                      <div className="mt-1 flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-3 px-2.5 text-[11px] text-[var(--ui-muted-foreground)]">
+                          <span />
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="w-[184px]">服务商</span>
+                            <span className="w-[168px]">模型</span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-amber-500/12 px-2.5 py-2 ring-1 ring-amber-500/20">
+                          <div className="min-w-[130px] flex-1">
+                            <div className="text-[13px] font-semibold text-amber-600 dark:text-amber-400">
+                              全局默认
+                            </div>
+                            <div className="text-[11px] text-[var(--ui-muted-foreground)]">
+                              所有 AI 功能的统一兜底模型
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            <Select
+                              items={globalProviderOptions}
+                              value={settings.llmProvider}
+                              onValueChange={(next) => {
+                                if (next) {
+                                  handleSetDefaultLlmProvider(next as LlmProviderId);
+                                }
+                              }}
+                            >
+                              <SelectTrigger
+                                aria-label="全局默认服务商"
+                                className="h-8 w-[184px] text-xs"
+                              >
+                                <SelectValue />
+                                <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {globalProviderOptions.map((opt) => (
+                                  <SelectItem key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                    <SelectItemIndicator>
+                                      <CheckIcon className="size-3.5" aria-hidden="true" />
+                                    </SelectItemIndicator>
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+
+                            <Select
+                              items={defaultModelItems}
+                              value={effectiveGlobalModel}
+                              onValueChange={(next) => {
+                                if (!next) return;
+                                if (isLocalAiProviderId(settings.llmProvider)) {
+                                  updateLocalCliConfig(settings.llmProvider, (prev) => ({
+                                    ...prev,
+                                    modelMode: next,
+                                  }));
+                                } else {
+                                  onUpdateSettings({ llmModel: next });
+                                }
+                              }}
+                            >
+                              <SelectTrigger
+                                aria-label="全局默认模型"
+                                className="h-8 w-[168px] text-xs"
+                              >
+                                <SelectValue />
+                                <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {defaultModelItems.map((opt) => (
+                                  <SelectItem key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                    <SelectItemIndicator>
+                                      <CheckIcon className="size-3.5" aria-hidden="true" />
+                                    </SelectItemIndicator>
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+
+                        {modelAllocationRows.map((row) => {
+                          const effProvider: LlmProviderId =
+                            row.providerVal !== "default"
+                              ? row.providerVal
+                              : settings.llmProvider;
+                          const effPreset = getLlmPreset(effProvider);
+                          const models = getProviderModelOptions(
+                            effProvider,
+                            row.modelVal
+                          );
+                          const followModelLabel =
+                            row.providerVal === "default"
+                              ? "跟随全局默认"
+                              : effPreset.defaultModel || "默认模型";
+                          const modelItems = [
+                            { value: "__default__", label: followModelLabel },
+                            ...models.map((m) => ({ value: m, label: m })),
+                          ];
+                          return (
+                            <div
+                              key={row.key}
+                              className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-2.5 py-1.5"
+                            >
+                              <div className="min-w-[130px] flex-1">
+                                <div className="text-[13px] font-medium text-[var(--ui-foreground)]">
+                                  {row.title}
+                                </div>
+                                <div className="text-[11px] text-[var(--ui-muted-foreground)]">
+                                  {row.desc}
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                <Select
+                                  items={taskProviderOptions}
+                                  value={row.providerVal}
+                                  onValueChange={(next) => {
+                                    if (next) {
+                                      row.onProviderChange(
+                                        next as LlmProviderId | "default"
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <SelectTrigger
+                                    aria-label={row.ariaProvider}
+                                    className="h-8 w-[184px] text-xs"
+                                  >
+                                    <SelectValue />
+                                    <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {taskProviderOptions.map((opt) => (
+                                      <SelectItem key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                        <SelectItemIndicator>
+                                          <CheckIcon className="size-3.5" aria-hidden="true" />
+                                        </SelectItemIndicator>
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+
+                                <Select
+                                  items={modelItems}
+                                  value={row.modelVal || "__default__"}
+                                  onValueChange={(next) => {
+                                    if (next) {
+                                      row.onModelChange(
+                                        next === "__default__" ? "" : next
+                                      );
+                                    }
+                                  }}
+                                >
+                                  <SelectTrigger
+                                    aria-label={row.ariaModel}
+                                    className="h-8 w-[168px] text-xs"
+                                  >
+                                    <SelectValue />
+                                    <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {modelItems.map((opt) => (
+                                      <SelectItem key={opt.value} value={opt.value}>
+                                        {opt.label}
+                                        <SelectItemIndicator>
+                                          <CheckIcon className="size-3.5" aria-hidden="true" />
+                                        </SelectItemIndicator>
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--arbok-surface)] p-4">
+                      <Field className="arbok-field-row">
+                        <div className="flex flex-col gap-0.5">
+                          <FieldLabel>翻译方式</FieldLabel>
+                          <FieldDescription>
+                            {(settings.translationStyle ?? "fast") === "fast"
+                              ? "按播放头优先队列快速出字，支持智能成句、术语注入与翻译记忆。"
+                              : "先快速出字再后台逐段精修（重写 / 评审 / 修订），并在字幕栏展示精修进度徽标。"}
+                          </FieldDescription>
+                        </div>
+                        <SegmentedControl
+                          aria-label="翻译方式"
+                          value={settings.translationStyle ?? "fast"}
+                          onValueChange={(next) => {
+                            if (next === "fast" || next === "refined") {
+                              onUpdateSettings({ translationStyle: next });
+                            }
+                          }}
+                        >
+                          <SegmentedControlIndicator />
+                          <SegmentedControlItem value="fast">快速</SegmentedControlItem>
+                          <SegmentedControlItem value="refined">边听边精修</SegmentedControlItem>
+                        </SegmentedControl>
+                      </Field>
+                    </div>
                   </div>
-                )}
-              </div>
+                );
+              })()}
             </div>
           </TabsPanel>
 

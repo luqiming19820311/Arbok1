@@ -91,7 +91,10 @@ import {
   TRANSLATION_PAIR_PRESETS,
 } from "@/lib/arbok/providers";
 import { getUiCopy } from "@/lib/arbok/i18n";
-import { computeListFontPx, computeOverlayFontPx } from "@/lib/arbok/tts-sync";
+import {
+  computeListFontPx,
+  normalizeSubtitleFontPct,
+} from "@/lib/arbok/tts-sync";
 import { EqualizerBars } from "./arbok-icons";
 import { ChapterPopover } from "./chapter-popover";
 import { ChapterTimeline } from "./chapter-timeline";
@@ -691,8 +694,8 @@ export function ImmersivePlayer({
       : videoSubtitleStyle === "none"
         ? "arbok-sub-overlay-none"
         : "arbok-sub-overlay-translucent";
-  const overlayZhPx = computeOverlayFontPx(subtitleZhFontSize, "zh");
-  const overlayOrigPx = computeOverlayFontPx(subtitleOrigFontSize, "orig");
+  const overlayZhScale = normalizeSubtitleFontPct(subtitleZhFontSize) / 100;
+  const overlayOrigScale = normalizeSubtitleFontPct(subtitleOrigFontSize) / 100;
   const listZhPx = computeListFontPx(subtitleZhFontSize, "zh");
   const listOrigPx = computeListFontPx(subtitleOrigFontSize, "orig");
 
@@ -1144,12 +1147,6 @@ export function ImmersivePlayer({
               {showVideo ? (
                 (() => {
                   const isPip = pipActive && pipMode !== "none";
-                  const pipZhPx = isPip
-                    ? Math.max(14, Math.min(Math.round(overlayZhPx * 0.55), 26))
-                    : overlayZhPx;
-                  const pipOrigPx = isPip
-                    ? Math.max(12, Math.min(Math.round(overlayOrigPx * 0.55), 20))
-                    : overlayOrigPx;
 
                   const videoStageNode = (
                     <div
@@ -1409,58 +1406,62 @@ export function ImmersivePlayer({
 
                         {subtitleMode !== "none" &&
                           activeSeg &&
-                          ((canBilingual && subtitleMode !== "orig" && activeSeg.zh && pipZhPx > 0) ||
-                            (subtitleMode !== "zh" && pipOrigPx > 0)) && (
+                          ((canBilingual && subtitleMode !== "orig" && activeSeg.zh) ||
+                            subtitleMode !== "zh") && (
                             <div
-                              ref={subtitleOverlayRef}
-                              data-testid="video-subtitle-overlay"
-                              title="按住拖动可自由移动字幕位置，双击恢复默认位置"
-                              onPointerDown={handleStartSubtitleDrag}
-                              onDoubleClick={(e) => {
-                                e.stopPropagation();
-                                setDragSubtitlePos(null);
-                                onSubtitleOverlayPosChange?.(50, 84);
-                              }}
-                              className={`pointer-events-auto absolute z-20 w-max max-w-[92%] touch-none select-none text-center text-white antialiased transition-shadow ${overlayStyleClass} ${fontClass} ${
-                                isDraggingSubtitle
-                                  ? "cursor-grabbing ring-2 ring-sky-400/85"
-                                  : "cursor-grab hover:ring-1 hover:ring-white/45"
-                              }`}
-                              style={{
-                                left: `${activeSubtitlePos.x}%`,
-                                top: `${activeSubtitlePos.y}%`,
-                                transform: "translate(-50%, -50%)",
-                              }}
+                              className="arbok-video-sub-layer"
+                              style={
+                                {
+                                  "--sub-scale": String(overlayZhScale),
+                                  "--sub-orig-scale": String(overlayOrigScale),
+                                } as React.CSSProperties
+                              }
                             >
-                              {canBilingual &&
-                                subtitleMode !== "orig" &&
-                                activeSeg.zh &&
-                                pipZhPx > 0 && (
-                                  <div
-                                    className="font-semibold leading-[1.32] tracking-[0.015em] text-white"
-                                    style={{ fontSize: `${pipZhPx}px` }}
-                                  >
-                                    {activeSeg.zh}
-                                  </div>
-                                )}
-                              {(!canBilingual ||
-                                !activeSeg.zh ||
-                                subtitleMode !== "zh") &&
-                                pipOrigPx > 0 && (
+                              <div
+                                ref={subtitleOverlayRef}
+                                data-testid="video-subtitle-overlay"
+                                title="按住拖动可自由移动字幕位置，双击恢复默认位置"
+                                onPointerDown={handleStartSubtitleDrag}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  setDragSubtitlePos(null);
+                                  onSubtitleOverlayPosChange?.(50, 84);
+                                }}
+                                className={`pointer-events-auto absolute w-max max-w-[92%] touch-none select-none text-center text-white antialiased transition-shadow ${overlayStyleClass} ${fontClass} ${
+                                  isDraggingSubtitle
+                                    ? "cursor-grabbing ring-2 ring-sky-400/85"
+                                    : "cursor-grab hover:ring-1 hover:ring-white/45"
+                                }`}
+                                style={{
+                                  left: `${activeSubtitlePos.x}%`,
+                                  top: `${activeSubtitlePos.y}%`,
+                                  transform: "translate(-50%, -50%)",
+                                }}
+                              >
+                                {canBilingual &&
+                                  subtitleMode !== "orig" &&
+                                  activeSeg.zh && (
+                                    <div className="arbok-video-sub-zh line-clamp-2 font-semibold text-white">
+                                      {activeSeg.zh}
+                                    </div>
+                                  )}
+                                {(!canBilingual ||
+                                  !activeSeg.zh ||
+                                  subtitleMode !== "zh") && (
                                   <div
                                     translate="no"
-                                    className={`notranslate leading-[1.38] ${
+                                    className={`arbok-video-sub-orig notranslate line-clamp-2 ${
                                       canBilingual &&
                                       activeSeg.zh &&
                                       subtitleMode === "bilingual"
-                                        ? "mt-1 text-white/90"
+                                        ? "text-white/[0.88]"
                                         : "font-medium text-white"
                                     }`}
-                                    style={{ fontSize: `${pipOrigPx}px` }}
                                   >
                                     {activeSeg.orig}
                                   </div>
                                 )}
+                              </div>
                             </div>
                           )}
 

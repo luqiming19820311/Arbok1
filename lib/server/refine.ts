@@ -5,7 +5,7 @@ import {
   loadEpisodeGlossary,
   loadShowGlossary,
 } from "./glossary";
-import { assertKeyPresent, completeLlm, resolveLlmConfig } from "./llm";
+import { assertKeyPresent, completeLlm, resolveTaskLlmConfig } from "./llm";
 import { recordTranslationMemory } from "./translation-memory";
 
 const SCENE_MIN_S = 120;
@@ -233,14 +233,7 @@ async function runRefinePipeline(
 ): Promise<void> {
   const { episodeId } = runner.state;
   const settings = getAppSettings();
-  const provider =
-    settings.llmTranslateProvider && settings.llmTranslateProvider !== "default"
-      ? settings.llmTranslateProvider
-      : settings.llmProvider;
-  const cfg = resolveLlmConfig(
-    provider !== settings.llmProvider ? { provider } : undefined,
-    settings
-  );
+  const cfg = resolveTaskLlmConfig("translate", settings);
 
   try {
     assertKeyPresent(cfg);

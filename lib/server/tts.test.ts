@@ -12,6 +12,7 @@ import {
   canResumePausedTtsAudio,
   computeOverlayFontPx,
   evaluateTtsSync,
+  normalizeSubtitleFontPct,
 } from "@/lib/arbok/tts-sync";
 import { closeDbForTests, saveAppSettings } from "./db";
 import { generateSecMsGecV2 } from "./edge-tts";
@@ -148,11 +149,17 @@ test("TTS catch-up controller pauses video when English leads by >= 2 sentences 
     evaluateTtsSync({ videoSegIndex: 5, ttsSegIndex: 5, pausedByTts: true })
   ).toEqual({ action: "resume_video", lag: 0 });
 
-  expect(computeOverlayFontPx(65, "zh")).toBe(51);
-  expect(computeOverlayFontPx(65, "orig")).toBe(37);
-  expect(computeOverlayFontPx(100, "zh")).toBe(70);
-  expect(computeOverlayFontPx(100, "orig")).toBe(50);
-  expect(computeOverlayFontPx(0, "zh")).toBe(0);
+  expect(normalizeSubtitleFontPct(50)).toBe(100);
+  expect(normalizeSubtitleFontPct(65)).toBe(115);
+  expect(normalizeSubtitleFontPct(70)).toBe(70);
+  expect(normalizeSubtitleFontPct(100)).toBe(100);
+  expect(normalizeSubtitleFontPct(200)).toBe(200);
+  expect(computeOverlayFontPx(65, "zh")).toBe(21);
+  expect(computeOverlayFontPx(65, "orig")).toBe(15);
+  expect(computeOverlayFontPx(100, "zh")).toBe(18);
+  expect(computeOverlayFontPx(100, "orig")).toBe(13);
+  expect(computeOverlayFontPx(200, "zh")).toBe(36);
+  expect(computeOverlayFontPx(200, "orig")).toBe(26);
 
   // Regression: ended HTMLAudioElement has paused===true and must never be replayed from start.
   expect(

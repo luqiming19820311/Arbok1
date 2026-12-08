@@ -14,6 +14,11 @@ import type {
   SubtitleMode,
   VideoSubtitleStyle,
 } from "@/components/arbok/types";
+import {
+  normalizeSubtitleFontPct,
+  SUBTITLE_FONT_PCT_MAX,
+  SUBTITLE_FONT_PCT_MIN,
+} from "@/lib/arbok/tts-sync";
 
 const RESOLUTION_OPTIONS = [
   { value: "auto", label: "自动" },
@@ -106,8 +111,8 @@ export function VideoOverlayControls({
     };
   }, [subMenuOpen, qualityMenuOpen]);
 
-  const zhPct = Math.round(50 + subtitleZhFontSize);
-  const origPct = Math.round(50 + subtitleOrigFontSize);
+  const zhPct = normalizeSubtitleFontPct(subtitleZhFontSize);
+  const origPct = normalizeSubtitleFontPct(subtitleOrigFontSize);
   const displayQualityLabel =
     actualQuality ?? (videoQuality === "auto" ? "自动" : videoQuality);
   const platformLabel =
@@ -153,16 +158,16 @@ export function VideoOverlayControls({
                 <input
                   type="range"
                   aria-label="中文字幕字号"
-                  min={20}
-                  max={100}
+                  min={SUBTITLE_FONT_PCT_MIN}
+                  max={SUBTITLE_FONT_PCT_MAX}
                   step={5}
-                  value={subtitleZhFontSize}
+                  value={zhPct}
                   onChange={(e) =>
                     onSubtitleZhFontSizeChange(Number(e.target.value))
                   }
                   className="h-1 flex-1 accent-orange-500"
                 />
-                <span className="tabular-nums w-10 text-right text-[11px] text-zinc-300">
+                <span className="tabular-nums w-11 text-right text-[11px] text-zinc-300">
                   {zhPct}%
                 </span>
               </div>
@@ -172,16 +177,16 @@ export function VideoOverlayControls({
                 <input
                   type="range"
                   aria-label="原文字幕字号"
-                  min={20}
-                  max={100}
+                  min={SUBTITLE_FONT_PCT_MIN}
+                  max={SUBTITLE_FONT_PCT_MAX}
                   step={5}
-                  value={subtitleOrigFontSize}
+                  value={origPct}
                   onChange={(e) =>
                     onSubtitleOrigFontSizeChange(Number(e.target.value))
                   }
                   className="h-1 flex-1 accent-orange-500"
                 />
-                <span className="tabular-nums w-10 text-right text-[11px] text-zinc-300">
+                <span className="tabular-nums w-11 text-right text-[11px] text-zinc-300">
                   {origPct}%
                 </span>
               </div>

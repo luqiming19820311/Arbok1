@@ -35,23 +35,42 @@ export function canResumePausedTtsAudio(
   return audio.currentTime > 0;
 }
 
+export const SUBTITLE_FONT_PCT_MIN = 70;
+export const SUBTITLE_FONT_PCT_MAX = 200;
+export const SUBTITLE_FONT_PCT_DEFAULT = 100;
+
+/**
+ * Normalize subtitle font percentage to the unified Subcast scale (70% – 200%, default 100%).
+ * Legacy Arbok settings stored 0..100 (with 50 as 100% baseline and 65 rendered as 115%);
+ * any legacy value < 70 is migrated via (50 + val) clamped to [70, 200].
+ */
+export function normalizeSubtitleFontPct(raw?: number): number {
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return SUBTITLE_FONT_PCT_DEFAULT;
+  }
+  const migrated = raw < SUBTITLE_FONT_PCT_MIN ? 50 + raw : raw;
+  const clamped = Math.max(
+    SUBTITLE_FONT_PCT_MIN,
+    Math.min(SUBTITLE_FONT_PCT_MAX, migrated)
+  );
+  return Math.round(clamped / 5) * 5;
+}
+
+/**
+ * Subcast-aligned preview pixel sizing (.reading-preview):
+ * - zh: 18px * (pct / 100)
+ * - orig: 13px * (pct / 100)
+ */
 export function computeOverlayFontPx(
   pct: number,
   kind: "zh" | "orig"
 ): number {
-  const clamped = Math.max(0, Math.min(100, pct));
-  if (clamped <= 0) return 0;
-  if (kind === "zh") {
-    return Math.round(16 + (clamped / 100) * 54);
-  }
-  return Math.round(14 + (clamped / 100) * 36);
+  const scale = normalizeSubtitleFontPct(pct) / 100;
+  return Math.round((kind === "zh" ? 18 : 13) * scale);
 }
 
 export function computeListFontPx(pct: number, kind: "zh" | "orig"): number {
-  const clamped = Math.max(0, Math.min(100, pct));
-  if (clamped <= 0) return 0;
-  if (kind === "zh") {
-    return Math.round(11 + (clamped / 100) * 6);
-  }
-  return Math.round(11 + (clamped / 100) * 5);
+  const scale = normalizeSubtitleFontPct(pct) / 100;
+  const base = kind === "zh" ? 14 : 12.5;
+  return Math.round(base * (0.88 + (scale - 0.7) * 0.28));
 }

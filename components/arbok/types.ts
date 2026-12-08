@@ -226,8 +226,16 @@ export interface AppSettings {
   llmProvider: LlmProviderId;
   llmModel: string;
   llmBaseUrl: string;
+  llmChatProvider?: LlmProviderId | "default";
+  llmChatModel?: string;
+  llmNotesProvider?: LlmProviderId | "default";
+  llmNotesModel?: string;
   llmGuideProvider: LlmProviderId | "default";
+  llmGuideModel?: string;
+  llmChaptersProvider?: LlmProviderId | "default";
+  llmChaptersModel?: string;
   llmTranslateProvider: LlmProviderId | "default";
+  llmTranslateModel?: string;
   translationStyle: "fast" | "refined";
   refineConcurrency?: number;
   refineThinking?: "off" | "auto" | "high";

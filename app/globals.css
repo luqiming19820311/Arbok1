@@ -289,28 +289,112 @@ body {
 }
 
 .arbok-sub-overlay-translucent {
-  background: rgba(8, 8, 12, 0.86);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-radius: 0.75rem;
-  padding: 0.5rem 1.25rem;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border-radius: 8px;
+  padding: 4px 12px;
 }
 
 .arbok-sub-overlay-outline {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
   background: transparent;
-  padding: 0.3rem 0.65rem;
-  -webkit-text-stroke: 3.5px rgba(0, 0, 0, 0.94);
-  paint-order: stroke fill;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.88);
+  backdrop-filter: none;
+  padding: 0;
+  text-shadow:
+    0 0 2px #000,
+    0 0 2px #000,
+    0 1px 3px rgba(0, 0, 0, 0.9),
+    0 0 8px rgba(0, 0, 0, 0.6);
 }
 
 .arbok-sub-overlay-none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
   background: transparent;
-  padding: 0.3rem 0.65rem;
+  backdrop-filter: none;
+  padding: 0;
   text-shadow:
-    0 2px 10px rgba(0, 0, 0, 0.95),
-    0 0 3px rgba(0, 0, 0, 0.95);
+    0 1px 4px rgba(0, 0, 0, 0.85),
+    0 0 2px rgba(0, 0, 0, 0.75);
+}
+
+/* Subcast-aligned container-responsive video subtitle sizing */
+.arbok-video-sub-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+  container: vid / size;
+}
+
+.arbok-video-sub-layer .arbok-sub-overlay-translucent {
+  gap: 0.3cqh;
+  padding: 0.8cqh 1.8cqh;
+  border-radius: 1.2cqh;
+}
+
+.arbok-video-sub-layer .arbok-video-sub-zh {
+  font-size: calc(clamp(13px, 5.6cqh, 64px) * var(--sub-scale, 1));
+  line-height: 1.38;
+}
+
+.arbok-video-sub-layer .arbok-video-sub-orig {
+  font-size: calc(clamp(11px, 4.1cqh, 46px) * var(--sub-orig-scale, var(--sub-scale, 1)));
+  line-height: 1.38;
+}
+
+/* Subscription sidebar active playback indicator: . -> .. -> ... 3-state loop */
+@keyframes arbok-dot-step-2 {
+  0%,
+  33.32% {
+    opacity: 0;
+  }
+  33.33%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes arbok-dot-step-3 {
+  0%,
+  66.65% {
+    opacity: 0;
+  }
+  66.66%,
+  100% {
+    opacity: 1;
+  }
+}
+
+.arbok-playing-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.arbok-playing-dots > span {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background: #f97316;
+}
+
+.arbok-playing-dots > span:nth-child(2) {
+  animation: arbok-dot-step-2 1.35s steps(1, end) infinite;
+}
+
+.arbok-playing-dots > span:nth-child(3) {
+  animation: arbok-dot-step-3 1.35s steps(1, end) infinite;
 }
 
 .arbok-dialog-fullscreen[data-slot="dialog-content"] {

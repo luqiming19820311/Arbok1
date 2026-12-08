@@ -114,6 +114,53 @@ export function resolveLlmConfig(
   };
 }
 
+export type LlmTaskKey = "chat" | "notes" | "guide" | "chapters" | "translate";
+
+export function resolveTaskLlmConfig(
+  task: LlmTaskKey,
+  settings?: AppSettings,
+  overrides?: Partial<{
+    provider: LlmProviderId;
+    model: string;
+    baseUrl: string;
+    apiKey: string;
+  }>
+): LlmRuntimeConfig {
+  const current = settings ?? getAppSettings();
+  const taskProviderMap: Record<LlmTaskKey, LlmProviderId | "default" | undefined> = {
+    chat: current.llmChatProvider,
+    notes: current.llmNotesProvider,
+    guide: current.llmGuideProvider,
+    chapters: current.llmChaptersProvider,
+    translate: current.llmTranslateProvider,
+  };
+  const taskModelMap: Record<LlmTaskKey, string | undefined> = {
+    chat: current.llmChatModel,
+    notes: current.llmNotesModel,
+    guide: current.llmGuideModel,
+    chapters: current.llmChaptersModel,
+    translate: current.llmTranslateModel,
+  };
+
+  const configuredProvider = taskProviderMap[task];
+  const provider: LlmProviderId =
+    overrides?.provider ??
+    (configuredProvider && configuredProvider !== "default"
+      ? configuredProvider
+      : current.llmProvider);
+  const configuredModel = taskModelMap[task]?.trim() || undefined;
+  const model = overrides?.model?.trim() || configuredModel;
+
+  return resolveLlmConfig(
+    {
+      ...overrides,
+      provider,
+      ...(model ? { model } : {}),
+    },
+    current
+  );
+}
+
 export function assertKeyPresent(cfg: LlmRuntimeConfig): void {
   if (cfg.requiresKey && !cfg.apiKey) {
     throw new MissingApiKeyError(cfg.provider);
@@ -826,16 +873,7 @@ export async function translateEpisodeTranscript(
     };
   }
 
-  const translateProvider =
-    settings.llmTranslateProvider && settings.llmTranslateProvider !== "default"
-      ? settings.llmTranslateProvider
-      : settings.llmProvider;
-  const cfg = resolveLlmConfig(
-    translateProvider !== settings.llmProvider
-      ? { provider: translateProvider }
-      : undefined,
-    settings
-  );
+  const cfg = resolveTaskLlmConfig("translate", settings);
   assertKeyPresent(cfg);
 
   // Optional LLM proper-noun proofreading pass for machine ASR transcripts
@@ -1179,16 +1217,7 @@ export async function generateEpisodeGuide(
     return { guide: ep.guide, fromCache: true };
   }
 
-  const guideProvider =
-    settings.llmGuideProvider && settings.llmGuideProvider !== "default"
-      ? settings.llmGuideProvider
-      : settings.llmProvider;
-  const cfg = resolveLlmConfig(
-    guideProvider !== settings.llmProvider
-      ? { provider: guideProvider }
-      : undefined,
-    settings
-  );
+  const cfg = resolveTaskLlmConfig("guide", settings);
   assertKeyPresent(cfg);
 
   const preset = GUIDE_TEMPLATE_PRESETS.find((t) => t.id === templateId);
@@ -1389,18 +1418,10 @@ export async function streamEpisodeChat(
   }
 
   const settings = getAppSettings();
-  const effectiveProvider =
-    options?.provider ??
-    (settings.llmGuideProvider && settings.llmGuideProvider !== "default"
-      ? settings.llmGuideProvider
-      : settings.llmProvider);
-  const cfg = resolveLlmConfig(
-    {
-      provider: effectiveProvider,
-      ...(options?.model ? { model: options.model } : {}),
-    },
-    settings
-  );
+  const cfg = resolveTaskLlmConfig("chat", settings, {
+    ...(options?.provider ? { provider: options.provider } : {}),
+    ...(options?.model ? { model: options.model } : {}),
+  });
   assertKeyPresent(cfg);
 
   const contextText = selectTranscriptContextForQuestion(ep, question);
@@ -1465,14 +1486,7 @@ export async function generateEpisodeChapters(
   }
 
   const settings = getAppSettings();
-  const guideProvider =
-    settings.llmGuideProvider && settings.llmGuideProvider !== "default"
-      ? settings.llmGuideProvider
-      : settings.llmProvider;
-  const cfg = resolveLlmConfig(
-    guideProvider !== settings.llmProvider ? { provider: guideProvider } : undefined,
-    settings
-  );
+  const cfg = resolveTaskLlmConfig("chapters", settings);
   assertKeyPresent(cfg);
 
   const lines = ep.transcript
