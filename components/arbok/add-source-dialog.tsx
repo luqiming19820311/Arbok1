@@ -14,7 +14,7 @@ import {
 import { Field, FieldDescription, FieldError, FieldLabel } from "@ui-sdk/react/field";
 import { Input, InputClear, InputGroup } from "@ui-sdk/react/input";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/react/tabs";
-import { FileAudioIcon, PlusIcon, SearchIcon, UploadIcon, XIcon } from "lucide-react";
+import { FileAudioIcon, Loader2Icon, PlusIcon, SearchIcon, UploadIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { detectPlatformFromUrl, getPlatformMeta } from "./mock-data";
 import type { PodcastDirectoryItem } from "./types";
@@ -51,6 +51,21 @@ export function AddSourceDialog({
   const [urlValue, setUrlValue] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
   const [submittingUrl, setSubmittingUrl] = useState(false);
+  const [parseElapsedSec, setParseElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!submittingUrl) {
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setParseElapsedSec(Number(((Date.now() - startedAt) / 1000).toFixed(1)));
+    }, 200);
+    return () => {
+      window.clearInterval(timer);
+      setParseElapsedSec(0);
+    };
+  }, [submittingUrl]);
 
   const [localFile, setLocalFile] = useState<File | null>(null);
   const [localTitle, setLocalTitle] = useState("");
@@ -310,8 +325,20 @@ export function AddSourceDialog({
                     type="submit"
                     data-variant="solid"
                     disabled={submittingUrl}
+                    className="gap-1.5"
                   >
-                    {submittingUrl ? "正在解析…" : "解析并加入"}
+                    {submittingUrl ? (
+                      <>
+                        <Loader2Icon className="size-3.5 animate-spin" aria-hidden="true" />
+                        <span className="tabular-nums">
+                          {parseElapsedSec > 0
+                            ? `正在解析… ${parseElapsedSec.toFixed(1)}s`
+                            : "正在解析…"}
+                        </span>
+                      </>
+                    ) : (
+                      "解析并加入"
+                    )}
                   </Button>
                 </div>
               </form>

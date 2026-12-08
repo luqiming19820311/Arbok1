@@ -30,6 +30,16 @@ export function normalizeIngestUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
 
+  // Bare YouTube handle like "@7techlife"
+  if (/^@[A-Za-z0-9._-]{2,}$/.test(trimmed)) {
+    return `https://www.youtube.com/${trimmed}`;
+  }
+
+  // Podcast feed schemes (feed://, feeds://, podcast://, podcasts://, pcast://, itpc://)
+  if (/^(?:feeds?|podcasts?|pcast|itpc):\/\//i.test(trimmed)) {
+    return trimmed.replace(/^(?:feeds?|podcasts?|pcast|itpc):\/\//i, "https://");
+  }
+
   const rsshubBiliMatch = trimmed.match(
     /^(?:rsshub:\/\/|https?:\/\/[^/]+\/)bilibili\/user\/video\/(\d+)/i
   );
@@ -38,7 +48,7 @@ export function normalizeIngestUrl(rawUrl: string): string {
   }
 
   if (
-    /^(?:space\.bilibili\.com|www\.bilibili\.com|m\.bilibili\.com|b23\.tv|(?:www\.)?youtube\.com|youtu\.be|(?:www\.)?xiaoyuzhoufm\.com|podcasts\.apple\.com)\//i.test(
+    /^(?:space\.bilibili\.com|www\.bilibili\.com|m\.bilibili\.com|b23\.tv|(?:www\.|m\.)?youtube\.com|youtu\.be|(?:www\.)?xiaoyuzhoufm\.com|podcasts\.apple\.com)\//i.test(
       trimmed
     )
   ) {
@@ -126,19 +136,26 @@ export async function refreshSubscriptions(
   let updatedEpisodes = 0;
   let syncedSubtitles = 0;
   const errors: string[] = [];
-  const perChannelLimit = sourceId ? 60 : 20;
+  const perChannelLimit = sourceId ? 60 : 15;
+  const concurrency = Math.min(5, Math.max(1, targets.length));
+  let cursor = 0;
 
-  for (const sub of targets) {
+  async function refreshSingleSub(sub: Subscription): Promise<void> {
     try {
-      const res = await ingestUrl(sub.sourceUrl!, {
-        fetchImpl,
-        limit: perChannelLimit,
-      });
+      const res = await Promise.race([
+        ingestUrl(sub.sourceUrl!, {
+          fetchImpl,
+          limit: perChannelLimit,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("刷新超时")), 25_000)
+        ),
+      ]);
       refreshedSources += 1;
       newEpisodes += res.addedCount;
       updatedEpisodes += res.updatedCount;
 
-      // On explicit single-channel refresh, also check latest un-subtitled videos for official subtitles/metadata.
+      // On explicit single-channel refresh, check at most 2 latest un-subtitled videos concurrently with tight cap.
       if (sourceId) {
         const channelEps = listEpisodes()
           .filter(
@@ -148,19 +165,25 @@ export async function refreshSubscriptions(
               !/arbok/i.test(e.pageUrl)
           )
           .sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
-          .slice(0, 4);
-        for (const ep of channelEps) {
-          try {
-            const subRes = await fetchOfficialSubtitlesForEpisode(ep.id, {
-              fetchImpl,
-            });
-            if (subRes.transcript.length > 0) {
-              syncedSubtitles += 1;
+          .slice(0, 2);
+
+        await Promise.all(
+          channelEps.map(async (ep) => {
+            try {
+              const subRes = await Promise.race([
+                fetchOfficialSubtitlesForEpisode(ep.id, { fetchImpl }),
+                new Promise<{ transcript: TranscriptSegment[] }>((resolve) =>
+                  setTimeout(() => resolve({ transcript: [] }), 8_000)
+                ),
+              ]);
+              if (subRes.transcript.length > 0) {
+                syncedSubtitles += 1;
+              }
+            } catch {
+              // Non-blocking best-effort subtitle check for individual videos.
             }
-          } catch {
-            // Non-blocking best-effort subtitle check for individual videos.
-          }
-        }
+          })
+        );
       }
     } catch (err) {
       errors.push(
@@ -168,6 +191,15 @@ export async function refreshSubscriptions(
       );
     }
   }
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (cursor < targets.length) {
+        const idx = cursor++;
+        await refreshSingleSub(targets[idx]);
+      }
+    })
+  );
 
   return {
     refreshedSources,

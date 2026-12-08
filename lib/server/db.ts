@@ -40,6 +40,9 @@ export function getDatabasePath(): string {
 function initSchema(db: DatabaseSync): void {
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA temp_store = MEMORY;
     PRAGMA foreign_keys = ON;
 
     CREATE TABLE IF NOT EXISTS sources (
@@ -631,81 +634,90 @@ function derivePublishedAtMs(
   return base;
 }
 
+function hydrateEpisodeRow(
+  db: DatabaseSync,
+  r: Record<string, unknown>
+): Episode {
+  const id = String(r.id);
+  const transcript = loadTranscriptForEpisode(db, id);
+  const guide = loadGuideForEpisode(db, id);
+  const chat = loadChatForEpisode(db, id);
+  const hasTranslations = transcript.some((s) => Boolean(s.zh?.trim()));
+  const createdAt = Number(r.created_at ?? Date.now());
+  const publishedAt = derivePublishedAtMs(
+    (r.date_label as string | null) ?? null,
+    typeof r.published_at === "number" ? r.published_at : null,
+    createdAt
+  );
+
+  let chapters: EpisodeChapter[] | undefined;
+  if (typeof r.chapters_json === "string" && r.chapters_json.trim()) {
+    try {
+      const parsed = JSON.parse(r.chapters_json);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        chapters = parsed as EpisodeChapter[];
+      }
+    } catch {
+      // Ignore malformed chapters JSON.
+    }
+  }
+
+  return {
+    id,
+    subId: (r.source_id as string | null) ?? null,
+    externalId: (r.external_id as string | null) ?? undefined,
+    platform: r.platform as Platform,
+    channel: String(r.channel ?? ""),
+    title: String(r.title ?? ""),
+    titleZh: (r.title_zh as string | null) ?? undefined,
+    subtitle: (r.subtitle as string | null) ?? undefined,
+    description: (r.description as string | null) ?? undefined,
+    coverUrl: (r.cover_url as string | null) ?? undefined,
+    date: String(r.date_label ?? "刚刚"),
+    publishedAt,
+    durationSec: Number(r.duration_sec ?? 0),
+    positionSec: Number(r.play_position_sec ?? 0),
+    mediaType: (r.media_type as "audio" | "video") ?? "audio",
+    language: (r.language as "en" | "zh") ?? "zh",
+    hasOfficialSub: transcript.length > 0 || r.subtitle_status === "ready",
+    isBilingual: hasTranslations || Number(r.is_bilingual) === 1,
+    hasAiGuide: Boolean(guide),
+    isOffline: r.download_status === "completed",
+    isStarred: Number(r.is_starred ?? 0) === 1,
+    isRead: Number(r.is_read ?? r.is_finished ?? 0) === 1,
+    gradient:
+      (r.gradient as string | null) ??
+      "linear-gradient(135deg, #4338ca, #6366f1)",
+    coverLabel: String(r.cover_label ?? "ARBOK"),
+    coverKicker: (r.cover_kicker as string | null) ?? undefined,
+    pageUrl: String(r.page_url ?? ""),
+    audioUrl: (r.audio_url as string | null) ?? undefined,
+    videoUrl: (r.video_url as string | null) ?? undefined,
+    streamExpiresAt:
+      typeof r.stream_expires_at === "number" ? r.stream_expires_at : undefined,
+    localFilePath: (r.local_file_path as string | null) ?? undefined,
+    transcript,
+    ...(chapters ? { chapters } : {}),
+    guide,
+    chat,
+  };
+}
+
 export function listEpisodes(): Episode[] {
   const db = getDb();
   const rows = db
     .prepare("SELECT * FROM episodes ORDER BY created_at DESC")
     .all() as Array<Record<string, unknown>>;
 
-  return rows.map((r) => {
-    const id = String(r.id);
-    const transcript = loadTranscriptForEpisode(db, id);
-    const guide = loadGuideForEpisode(db, id);
-    const chat = loadChatForEpisode(db, id);
-    const hasTranslations = transcript.some((s) => Boolean(s.zh?.trim()));
-    const createdAt = Number(r.created_at ?? Date.now());
-    const publishedAt = derivePublishedAtMs(
-      (r.date_label as string | null) ?? null,
-      typeof r.published_at === "number" ? r.published_at : null,
-      createdAt
-    );
-
-    let chapters: EpisodeChapter[] | undefined;
-    if (typeof r.chapters_json === "string" && r.chapters_json.trim()) {
-      try {
-        const parsed = JSON.parse(r.chapters_json);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          chapters = parsed as EpisodeChapter[];
-        }
-      } catch {
-        // Ignore malformed chapters JSON.
-      }
-    }
-
-    return {
-      id,
-      subId: (r.source_id as string | null) ?? null,
-      externalId: (r.external_id as string | null) ?? undefined,
-      platform: r.platform as Platform,
-      channel: String(r.channel ?? ""),
-      title: String(r.title ?? ""),
-      titleZh: (r.title_zh as string | null) ?? undefined,
-      subtitle: (r.subtitle as string | null) ?? undefined,
-      description: (r.description as string | null) ?? undefined,
-      coverUrl: (r.cover_url as string | null) ?? undefined,
-      date: String(r.date_label ?? "刚刚"),
-      publishedAt,
-      durationSec: Number(r.duration_sec ?? 0),
-      positionSec: Number(r.play_position_sec ?? 0),
-      mediaType: (r.media_type as "audio" | "video") ?? "audio",
-      language: (r.language as "en" | "zh") ?? "zh",
-      hasOfficialSub: transcript.length > 0 || r.subtitle_status === "ready",
-      isBilingual: hasTranslations || Number(r.is_bilingual) === 1,
-      hasAiGuide: Boolean(guide),
-      isOffline: r.download_status === "completed",
-      isStarred: Number(r.is_starred ?? 0) === 1,
-      isRead: Number(r.is_read ?? r.is_finished ?? 0) === 1,
-      gradient:
-        (r.gradient as string | null) ??
-        "linear-gradient(135deg, #4338ca, #6366f1)",
-      coverLabel: String(r.cover_label ?? "ARBOK"),
-      coverKicker: (r.cover_kicker as string | null) ?? undefined,
-      pageUrl: String(r.page_url ?? ""),
-      audioUrl: (r.audio_url as string | null) ?? undefined,
-      videoUrl: (r.video_url as string | null) ?? undefined,
-      streamExpiresAt:
-        typeof r.stream_expires_at === "number" ? r.stream_expires_at : undefined,
-      localFilePath: (r.local_file_path as string | null) ?? undefined,
-      transcript,
-      ...(chapters ? { chapters } : {}),
-      guide,
-      chat,
-    };
-  });
+  return rows.map((r) => hydrateEpisodeRow(db, r));
 }
 
 export function getEpisodeById(episodeId: string): Episode | null {
-  return listEpisodes().find((e) => e.id === episodeId) ?? null;
+  const db = getDb();
+  const row = db
+    .prepare("SELECT * FROM episodes WHERE id = ? LIMIT 1")
+    .get(episodeId) as Record<string, unknown> | undefined;
+  return row ? hydrateEpisodeRow(db, row) : null;
 }
 
 export function findEpisodeByExternalOrUrl(

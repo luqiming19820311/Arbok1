@@ -186,6 +186,7 @@ async function fetchPodcastTranscript(
     try {
       const res = await fetchImpl(transcriptUrl, {
         headers: { "User-Agent": USER_AGENT },
+        signal: AbortSignal.timeout(5_000),
       });
       if (!res.ok) continue;
       const text = await res.text();
@@ -375,9 +376,21 @@ export async function parseApplePodcastsUrl(
   const country = countryMatch ? countryMatch[1].toUpperCase() : "US";
 
   const lookupUrl = `https://itunes.apple.com/lookup?id=${collectionId}&entity=podcast&country=${country}`;
-  const res = await doFetch(lookupUrl, {
-    headers: { "User-Agent": USER_AGENT },
-  });
+  const [res, epLookupRes] = await Promise.all([
+    doFetch(lookupUrl, {
+      headers: { "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(10_000),
+    }),
+    trackId
+      ? doFetch(
+          `https://itunes.apple.com/lookup?id=${trackId}&entity=podcastEpisode&country=${country}`,
+          {
+            headers: { "User-Agent": USER_AGENT },
+            signal: AbortSignal.timeout(8_000),
+          }
+        ).catch(() => null)
+      : Promise.resolve(null),
+  ]);
   if (!res.ok) {
     throw new Error(`Apple Podcasts 查询失败 (${res.status})`);
   }
@@ -394,29 +407,23 @@ export async function parseApplePodcastsUrl(
     fetchImpl: doFetch,
   });
 
-  if (trackId) {
+  if (epLookupRes?.ok) {
     try {
-      const epLookup = await doFetch(
-        `https://itunes.apple.com/lookup?id=${trackId}&entity=podcastEpisode&country=${country}`,
-        { headers: { "User-Agent": USER_AGENT } }
-      );
-      if (epLookup.ok) {
-        const epData = (await epLookup.json()) as {
-          results?: Array<{ trackName?: string; episodeUrl?: string; episodeGuid?: string }>;
-        };
-        const targetEp = epData.results?.find((r) => Boolean(r.trackName || r.episodeGuid));
-        if (targetEp) {
-          const matchIdx = parsed.episodes.findIndex(
-            (e) =>
-              (targetEp.episodeGuid && e.externalId === targetEp.episodeGuid) ||
-              (targetEp.episodeUrl && e.audioUrl === targetEp.episodeUrl) ||
-              (targetEp.trackName &&
-                e.title.toLowerCase().includes(targetEp.trackName.toLowerCase()))
-          );
-          if (matchIdx > 0) {
-            const [picked] = parsed.episodes.splice(matchIdx, 1);
-            parsed.episodes.unshift(picked);
-          }
+      const epData = (await epLookupRes.json()) as {
+        results?: Array<{ trackName?: string; episodeUrl?: string; episodeGuid?: string }>;
+      };
+      const targetEp = epData.results?.find((r) => Boolean(r.trackName || r.episodeGuid));
+      if (targetEp) {
+        const matchIdx = parsed.episodes.findIndex(
+          (e) =>
+            (targetEp.episodeGuid && e.externalId === targetEp.episodeGuid) ||
+            (targetEp.episodeUrl && e.audioUrl === targetEp.episodeUrl) ||
+            (targetEp.trackName &&
+              e.title.toLowerCase().includes(targetEp.trackName.toLowerCase()))
+        );
+        if (matchIdx > 0) {
+          const [picked] = parsed.episodes.splice(matchIdx, 1);
+          parsed.episodes.unshift(picked);
         }
       }
     } catch {
@@ -445,6 +452,7 @@ export async function parseRssFeed(
       Accept: "application/rss+xml, application/xml, text/xml, text/html, */*",
     },
     redirect: "follow",
+    signal: AbortSignal.timeout(12_000),
   });
   if (!res.ok) {
     if (/feed\.xyzfm\.space/i.test(feedUrl) && res.status === 403) {
@@ -526,6 +534,7 @@ export async function parseRssFeed(
 
   const itemBlocks = xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/gi) ?? [];
   const episodes: Episode[] = [];
+  const transcriptJobs: Array<{ ep: Episode; urls: string[] }> = [];
 
   for (const block of itemBlocks.slice(0, limit)) {
     const title = matchTag(block, "title");
@@ -547,14 +556,10 @@ export async function parseRssFeed(
       matchTag(block, "summary") ||
       undefined;
     const transcriptUrls = extractPodcastTranscriptCandidates(block);
-    const transcript =
-      transcriptUrls.length > 0
-        ? await fetchPodcastTranscript(transcriptUrls, doFetch)
-        : [];
     const language = detectLanguageFromText(`${channelTitle} ${title}`);
 
     const pubMs = pubDate ? Date.parse(pubDate) : Number.NaN;
-    episodes.push({
+    const ep: Episode = {
       id: stableId("ep-rss", `${feedUrl}::${guid}`),
       subId,
       externalId: guid,
@@ -569,7 +574,7 @@ export async function parseRssFeed(
       positionSec: 0,
       mediaType: "audio",
       language,
-      hasOfficialSub: transcript.length > 0,
+      hasOfficialSub: false,
       isBilingual: false,
       hasAiGuide: false,
       isOffline: false,
@@ -578,10 +583,27 @@ export async function parseRssFeed(
       coverLabel: channelTitle.slice(0, 8),
       pageUrl: link,
       audioUrl,
-      transcript,
+      transcript: [],
       guide: null,
       chat: [],
-    });
+    };
+    episodes.push(ep);
+    // Only pre-fetch inline podcast:transcript for the latest 2 episodes concurrently; older episodes lazy-load on open.
+    if (transcriptUrls.length > 0 && transcriptJobs.length < 2) {
+      transcriptJobs.push({ ep, urls: transcriptUrls });
+    }
+  }
+
+  if (transcriptJobs.length > 0) {
+    await Promise.all(
+      transcriptJobs.map(async ({ ep, urls }) => {
+        const segs = await fetchPodcastTranscript(urls, doFetch);
+        if (segs.length > 0) {
+          ep.transcript = segs;
+          ep.hasOfficialSub = true;
+        }
+      })
+    );
   }
 
   if (episodes.length === 0) {
@@ -611,6 +633,7 @@ export async function parseXiaoyuzhouUrl(
       Referer: "https://www.xiaoyuzhoufm.com/",
     },
     redirect: "follow",
+    signal: AbortSignal.timeout(12_000),
   });
   if (!res.ok) {
     throw new Error(`拉取小宇宙页面失败 (${res.status})`);

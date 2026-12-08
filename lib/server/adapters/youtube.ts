@@ -9,6 +9,10 @@ import { parseSrtOrVtt, runIsolatedSubprocess } from "../asr";
 import { resolveBinary } from "../env";
 import { proxyFetch, resolveEffectiveProxyUrl } from "../proxy";
 import { detectLanguageFromText, formatRelativeDate } from "./podcast";
+import {
+  fetchYouTubeVideoMetaFast,
+  parseYouTubeChannelFast,
+} from "./youtube-fast";
 
 interface YtDlpFormat {
   url?: string;
@@ -385,6 +389,24 @@ export async function resolveYouTubeStreamAndSubtitles(
 
   if (options?.fetchSubtitles !== false && subResult.segments.length === 0) {
     try {
+      const fastSub = await fetchYouTubeVideoMetaFast(videoUrl, {
+        fetchSubtitles: true,
+        fetchImpl: options?.fetchImpl ?? proxyFetch,
+        parseJson3: parseJson3Subtitles,
+      });
+      if (fastSub && fastSub.transcript.length > 0) {
+        subResult = {
+          segments: fastSub.transcript,
+          language: fastSub.language,
+        };
+      }
+    } catch {
+      // Fall through to yt-dlp web fallback below.
+    }
+  }
+
+  if (options?.fetchSubtitles !== false && subResult.segments.length === 0) {
+    try {
       const { stdout } = await runIsolatedSubprocess(ytdlp, [
         ...baseArgs,
         videoUrl,
@@ -421,15 +443,28 @@ export async function parseYouTubeUrl(
   url: string,
   options?: { limit?: number; fetchImpl?: typeof fetch }
 ): Promise<{ subscription?: Subscription; episodes: Episode[] }> {
-  const ytdlp = findYtDlp();
-  const limit = options?.limit ?? 12;
+  const limit = options?.limit ?? 15;
 
   if (isYouTubeChannelOrPlaylist(url)) {
+    // Fast path (Subcast-inspired): 1 HTML fetch for @handle -> YouTube Atom RSS (UULF/UC) + optional ytInitialData.
+    // Zero yt-dlp cold start (~0.5–1.5s instead of 15–35s).
+    const fastChannel = await parseYouTubeChannelFast(url, {
+      limit,
+      fetchImpl: options?.fetchImpl,
+    });
+    if (fastChannel && fastChannel.episodes.length > 0) {
+      return fastChannel;
+    }
+
+    // Fallback to yt-dlp --flat-playlist only if fast HTTP/RSS path fails
+    const ytdlp = findYtDlp();
     const normalizedUrl = normalizeYouTubeChannelUrl(url);
     const { stdout } = await runIsolatedSubprocess(ytdlp, [
       "--flat-playlist",
       "--dump-single-json",
       "--no-warnings",
+      "--socket-timeout",
+      "15",
       "--playlist-end",
       String(limit),
       ...buildProxyArgs(),
@@ -500,28 +535,43 @@ export async function parseYouTubeUrl(
       throw new Error("未从该 YouTube 频道/播放列表解析到视频条目");
     }
 
-    /* Pre-resolve stream and full official subtitles for the latest video so immediate playback is instant. */
-    try {
-      const first = episodes[0];
-      const resolved = await resolveYouTubeStreamAndSubtitles(first.pageUrl, {
-        fetchSubtitles: true,
-        fetchImpl: options?.fetchImpl,
-      });
-      first.videoUrl = resolved.videoUrl;
-      first.audioUrl = resolved.audioUrl;
-      first.streamExpiresAt = resolved.streamExpiresAt;
-      if (resolved.durationSec > 0) first.durationSec = resolved.durationSec;
-      if (resolved.description) first.description = resolved.description;
-      if (resolved.language) first.language = resolved.language;
-      if (resolved.transcript.length > 0) {
-        first.transcript = resolved.transcript;
-        first.hasOfficialSub = true;
-      }
-    } catch {
-      /* Remaining episodes still resolve lazily on play/open. */
-    }
-
     return { subscription, episodes };
+  }
+
+  // Single YouTube video fast path: direct InnerTube player API + captions (~0.4–1.2s, zero yt-dlp)
+  const fastVideo = await fetchYouTubeVideoMetaFast(url, {
+    fetchSubtitles: true,
+    fetchImpl: options?.fetchImpl,
+    parseJson3: parseJson3Subtitles,
+  });
+  if (fastVideo) {
+    const episode: Episode = {
+      id: `ep-yt-${fastVideo.videoId}`,
+      subId: null,
+      externalId: fastVideo.videoId,
+      platform: "youtube",
+      channel: fastVideo.channel,
+      title: fastVideo.title,
+      description: fastVideo.description,
+      coverUrl: fastVideo.coverUrl,
+      date: "刚刚",
+      durationSec: fastVideo.durationSec || 600,
+      positionSec: 0,
+      mediaType: "video",
+      language: fastVideo.language,
+      hasOfficialSub: fastVideo.transcript.length > 0,
+      isBilingual: false,
+      hasAiGuide: false,
+      isOffline: false,
+      gradient: "linear-gradient(135deg, #1e293b 0%, #312e81 55%, #0f172a 100%)",
+      coverKicker: "YOUTUBE",
+      coverLabel: fastVideo.channel.slice(0, 8),
+      pageUrl: `https://www.youtube.com/watch?v=${fastVideo.videoId}`,
+      transcript: fastVideo.transcript,
+      guide: null,
+      chat: [],
+    };
+    return { episodes: [episode] };
   }
 
   const resolved = await resolveYouTubeStreamAndSubtitles(url, {

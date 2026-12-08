@@ -819,7 +819,11 @@ export function getPlatformMeta(platform: Platform) {
 export function detectPlatformFromUrl(url: string): Platform | null {
   const value = url.trim().toLowerCase();
   if (!value) return null;
-  if (value.includes("youtube.com") || value.includes("youtu.be")) {
+  if (
+    value.includes("youtube.com") ||
+    value.includes("youtu.be") ||
+    /^@[a-z0-9._-]{2,}$/.test(value)
+  ) {
     return "youtube";
   }
   if (
@@ -832,7 +836,14 @@ export function detectPlatformFromUrl(url: string): Platform | null {
   if (value.includes("xiaoyuzhoufm.com")) {
     return "xiaoyuzhou";
   }
-  if (value.includes("rss") || value.includes("feed") || value.includes(".xml")) {
+  if (
+    value.includes("rss") ||
+    value.includes("feed") ||
+    value.includes(".xml") ||
+    value.includes("podcasts.apple.com") ||
+    value.startsWith("podcast://") ||
+    value.startsWith("podcasts://")
+  ) {
     return "podcast";
   }
   return null;

@@ -636,13 +636,28 @@ async function fetchBilibiliSpaceViaMediaList(
     const maxPages = Math.min(6, Math.ceil(targetCount / 20));
     let cursorOid: number | null = null;
 
+    // Fire profile card enrichment in parallel with medialist paging (zero added latency!)
+    const cardPromise = doFetch(
+      `https://api.bilibili.com/x/web-interface/card?mid=${encodeURIComponent(mid)}`,
+      { headers, signal: AbortSignal.timeout(8_000) }
+    )
+      .then(async (cardRes) => {
+        if (!cardRes.ok) return null;
+        const cardJson = (await cardRes.json()) as {
+          code: number;
+          data?: { card?: { name?: string; face?: string; sign?: string } };
+        };
+        return cardJson.code === 0 ? cardJson.data?.card ?? null : null;
+      })
+      .catch(() => null);
+
     for (let page = 0; page < maxPages && collected.length < targetCount; page++) {
       const pageSize = Math.min(20, targetCount - collected.length);
       const cursorQuery =
         cursorOid !== null ? `&oid=${encodeURIComponent(String(cursorOid))}&otype=2&with_current=false` : "";
       const res = await doFetch(
         `https://api.bilibili.com/x/v2/medialist/resource/list?type=1&biz_id=${encodeURIComponent(mid)}&ps=${pageSize}${cursorQuery}`,
-        { headers }
+        { headers, signal: AbortSignal.timeout(10_000) }
       );
       if (!res.ok) {
         if (page === 0) return null;
@@ -696,24 +711,11 @@ async function fetchBilibiliSpaceViaMediaList(
     );
     let description: string | undefined;
 
-    try {
-      const cardRes = await doFetch(
-        `https://api.bilibili.com/x/web-interface/card?mid=${encodeURIComponent(mid)}`,
-        { headers }
-      );
-      if (cardRes.ok) {
-        const cardJson = (await cardRes.json()) as {
-          code: number;
-          data?: { card?: { name?: string; face?: string; sign?: string } };
-        };
-        if (cardJson.code === 0 && cardJson.data?.card) {
-          channel = channel || cardJson.data.card.name || "";
-          avatarUrl = avatarUrl || normalizeHttpsUrl(cardJson.data.card.face);
-          description = cardJson.data.card.sign?.trim() || undefined;
-        }
-      }
-    } catch {
-      // Optional profile card enrichment.
+    const card = await cardPromise;
+    if (card) {
+      channel = channel || card.name || "";
+      avatarUrl = avatarUrl || normalizeHttpsUrl(card.face);
+      description = card.sign?.trim() || undefined;
     }
 
     const items = list
