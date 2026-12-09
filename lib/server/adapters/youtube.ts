@@ -15,6 +15,10 @@ import {
 } from "./youtube-fast";
 
 interface YtDlpFormat {
+  format_id?: string;
+  format_note?: string;
+  language?: string;
+  language_preference?: number;
   url?: string;
   ext?: string;
   vcodec?: string;
@@ -90,7 +94,16 @@ function qualityToTargetHeight(quality?: string): number {
   }
 }
 
-function pickStreamsFromFormats(
+function audioTrackPreferenceScore(f: YtDlpFormat): number {
+  let score = (f.language_preference ?? 0) * 10;
+  const note = f.format_note ?? "";
+  if (/\boriginal\b/i.test(note)) score += 120;
+  if (/\bdefault\b/i.test(note)) score += 25;
+  if (/\b(dubbed|auto[- ]?dub|translated)\b/i.test(note)) score -= 150;
+  return score;
+}
+
+export function pickStreamsFromFormats(
   formats: YtDlpFormat[] = [],
   quality?: string
 ): {
@@ -114,11 +127,21 @@ function pickStreamsFromFormats(
         f.acodec !== "none" &&
         (f.ext === "mp4" || f.ext === "webm")
     )
-    .sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
+    .sort((a, b) => {
+      const prefDiff = audioTrackPreferenceScore(b) - audioTrackPreferenceScore(a);
+      if (prefDiff !== 0) return prefDiff;
+      return (b.height ?? 0) - (a.height ?? 0);
+    });
 
   const targetHeight = qualityToTargetHeight(quality);
+  const topMuxedScore = muxedMp4.length > 0 ? audioTrackPreferenceScore(muxedMp4[0]) : 0;
+  const preferredMuxed = muxedMp4.filter(
+    (f) => audioTrackPreferenceScore(f) >= topMuxedScore - 20
+  );
   const bestMuxed =
-    muxedMp4.find((f) => (f.height ?? 0) <= targetHeight) ?? muxedMp4[0];
+    preferredMuxed.find((f) => (f.height ?? 0) <= targetHeight) ??
+    preferredMuxed[0] ??
+    muxedMp4[0];
 
   const audioOnly = httpFormats
     .filter(
@@ -128,7 +151,11 @@ function pickStreamsFromFormats(
         f.acodec !== "none" &&
         (f.ext === "m4a" || f.ext === "mp4" || f.ext === "webm")
     )
-    .sort((a, b) => (b.tbr ?? 0) - (a.tbr ?? 0));
+    .sort((a, b) => {
+      const prefDiff = audioTrackPreferenceScore(b) - audioTrackPreferenceScore(a);
+      if (prefDiff !== 0) return prefDiff;
+      return (b.tbr ?? 0) - (a.tbr ?? 0);
+    });
 
   return {
     videoUrl: bestMuxed?.url,

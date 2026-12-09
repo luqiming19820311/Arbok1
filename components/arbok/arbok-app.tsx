@@ -68,7 +68,9 @@ import {
   type EpisodeSortOrder,
   type EpisodeStatusFilter,
 } from "@/lib/arbok/episode-filters";
+import { shouldShowWhatsNewOnStartup } from "@/lib/arbok/changelog";
 import { getUiCopy, resolveUiLocale } from "@/lib/arbok/i18n";
+import { APP_VERSION } from "@/lib/arbok/version";
 import {
   canResumePausedTtsAudio,
   evaluateTtsSync,
@@ -83,6 +85,7 @@ import {
 import { AddSourceDialog } from "./add-source-dialog";
 import { initArbokAgentBridge } from "./agent-bridge";
 import { ArbokLogo } from "./arbok-icons";
+import { ChangelogModal } from "./changelog-modal";
 import { ChannelHeaderPanel } from "./channel-header-panel";
 import { ExportMarkdownDialog } from "./export-markdown-dialog";
 import { FavoritesView } from "./favorites-view";
@@ -92,6 +95,7 @@ import { ManageSubscriptionsDialog } from "./manage-subscriptions-dialog";
 import { MiniPlayer } from "./mini-player";
 import { OfflineQueueView } from "./offline-queue-view";
 import { ShortcutsDialog } from "./shortcuts-dialog";
+import { WhatsNewCard } from "./whats-new-card";
 import {
   INITIAL_EPISODES,
   INITIAL_NOTES,
@@ -209,6 +213,19 @@ export interface ArbokInitialData {
   settings?: Partial<AppSettings>;
   playQueue?: string[];
   downloadJobs?: OfflineDownloadJob[];
+}
+
+function unloadMediaElement(el: HTMLMediaElement | null): void {
+  if (!el) return;
+  try {
+    if (!el.paused) el.pause();
+    if (el.hasAttribute("src") || el.currentSrc) {
+      el.removeAttribute("src");
+      el.load();
+    }
+  } catch {
+    /* ignore in non-browser / jsdom environments */
+  }
 }
 
 function normalizeAppSettings(raw?: Partial<AppSettings>): AppSettings {
@@ -359,6 +376,20 @@ export function ArbokApp({
   const [settingsTab, setSettingsTab] = useState("general");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(() => {
+    const hasRealEpisodes = Boolean(
+      initialData?.episodes?.some((e) => !isDemoPlaceholder(e))
+    );
+    return shouldShowWhatsNewOnStartup({
+      currentVersion: APP_VERSION,
+      lastSeenVersion: initialSettings.lastSeenVersion,
+      hasExistingUserData: hasRealEpisodes,
+    })
+      ? APP_VERSION
+      : null;
+  });
+  const whatsNewInitSyncedRef = useRef(false);
   const [windowDragActive, setWindowDragActive] = useState(false);
   const [pipActive, setPipActive] = useState(false);
   const [pipMode, setPipMode] = useState<"none" | "desktop" | "document" | "floating">("none");
@@ -649,21 +680,36 @@ export function ArbokApp({
     ? `/api/episodes/${encodeURIComponent(currentEpisode.id)}/stream?mode=video&quality=${encodeURIComponent(videoQuality)}&v=${streamVersion}`
     : null;
 
-  const audioStreamUrl =
+  const shouldUseAudioElement =
     hydrated &&
     isBrowserBackendEnabled() &&
     !useYouTubeHd &&
     !useVideoElement &&
-    !currentIsDemoPlaceholder
-      ? `/api/episodes/${encodeURIComponent(currentEpisode.id)}/stream?mode=audio&v=${streamVersion}`
-      : undefined;
+    !currentIsDemoPlaceholder &&
+    (currentEpisode.mediaType === "audio" || audioOnly || isPlaying);
+
+  const audioStreamUrl = shouldUseAudioElement
+    ? `/api/episodes/${encodeURIComponent(currentEpisode.id)}/stream?mode=audio&v=${streamVersion}`
+    : undefined;
+
+  useEffect(() => {
+    if (!audioStreamUrl) {
+      unloadMediaElement(audioRef.current);
+    }
+  }, [audioStreamUrl]);
+
+  useEffect(() => {
+    if (!videoStreamUrl) {
+      unloadMediaElement(videoRef.current);
+    }
+  }, [videoStreamUrl]);
 
   useEffect(() => {
     if (!isBrowserBackendEnabled()) return;
 
     if (useYouTubeHd) {
-      if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
-      if (videoRef.current && !videoRef.current.paused) videoRef.current.pause();
+      unloadMediaElement(audioRef.current);
+      unloadMediaElement(videoRef.current);
       ytPlayerRef.current?.setPlaybackRate(playbackRate);
       ytPlayerRef.current?.setVolume(effectiveMediaVolume);
       if (isPlaying) {
@@ -677,10 +723,12 @@ export function ArbokApp({
     const activeEl = useVideoElement ? videoRef.current : audioRef.current;
     const inactiveEl = useVideoElement ? audioRef.current : videoRef.current;
 
-    if (inactiveEl && !inactiveEl.paused) {
-      inactiveEl.pause();
-    }
+    unloadMediaElement(inactiveEl);
     if (!activeEl) return;
+    if (!useVideoElement && !audioStreamUrl) {
+      unloadMediaElement(activeEl);
+      return;
+    }
 
     activeEl.playbackRate = playbackRate;
     activeEl.volume = effectiveMediaVolume;
@@ -703,6 +751,7 @@ export function ArbokApp({
     effectiveMediaVolume,
     useYouTubeHd,
     useVideoElement,
+    audioStreamUrl,
     currentEpisode.id,
     currentIsDemoPlaceholder,
     streamVersion,
@@ -1225,6 +1274,24 @@ export function ArbokApp({
     return () => window.removeEventListener("keydown", handleKeyDown);
   });
 
+  useEffect(() => {
+    if (!hydrated || whatsNewInitSyncedRef.current) return;
+    whatsNewInitSyncedRef.current = true;
+    if (!settings.lastSeenVersion && !whatsNewVersion && isBrowserBackendEnabled()) {
+      persistSettingsPatch({ lastSeenVersion: APP_VERSION });
+    }
+  }, [hydrated, settings.lastSeenVersion, whatsNewVersion]);
+
+  function handleDismissWhatsNew(openFullLog = false) {
+    setWhatsNewVersion(null);
+    if (settings.lastSeenVersion !== APP_VERSION) {
+      persistSettingsPatch({ lastSeenVersion: APP_VERSION });
+    }
+    if (openFullLog) {
+      setChangelogOpen(true);
+    }
+  }
+
   function persistSettingsPatch(
     patch: Partial<AppSettings>,
     secrets?: Record<string, string | undefined>
@@ -1319,8 +1386,17 @@ export function ArbokApp({
     }
   }
 
+  function isActiveHtmlMediaElement(el: HTMLMediaElement | null): boolean {
+    if (!el || useYouTubeHd) return false;
+    if (useVideoElement) return el === videoRef.current;
+    return Boolean(audioStreamUrl) && el === audioRef.current;
+  }
+
   function handleMediaLoadedMetadata(el: HTMLMediaElement | null) {
-    if (!el) return;
+    if (!isActiveHtmlMediaElement(el) || !el) {
+      unloadMediaElement(el);
+      return;
+    }
     el.playbackRate = playbackRate;
     el.volume = effectiveMediaVolume;
     if ("videoHeight" in el) {
@@ -1372,12 +1448,19 @@ export function ArbokApp({
   }
 
   function handleMediaCanPlay(el: HTMLMediaElement | null) {
+    if (!isActiveHtmlMediaElement(el) || !el) {
+      unloadMediaElement(el);
+      return;
+    }
     setIsBuffering(false);
     applyPendingSeek(el);
   }
 
   function handleMediaTimeUpdate(el: HTMLMediaElement | null) {
-    if (!el) return;
+    if (!isActiveHtmlMediaElement(el) || !el) {
+      if (el && !el.paused) unloadMediaElement(el);
+      return;
+    }
     const t = el.currentTime;
     if (pendingSeekRef.current !== null) {
       const target = pendingSeekRef.current;
@@ -5323,6 +5406,7 @@ export function ArbokApp({
               onVideoEnded={handleMediaEnded}
               onVideoError={handleMediaError}
               onYouTubeTimeUpdate={(sec) => {
+                if (!useYouTubeHd) return;
                 if (Math.abs(sec - lastReportedPosRef.current) < 0.25) return;
                 lastReportedPosRef.current = sec;
                 setEpisodes((prev) =>
@@ -5340,7 +5424,10 @@ export function ArbokApp({
                   )
                 );
               }}
-              onYouTubePlayingChange={(playing) => setIsPlaying(playing)}
+              onYouTubePlayingChange={(playing) => {
+                if (!useYouTubeHd) return;
+                setIsPlaying(playing);
+              }}
               onYouTubeBufferingChange={(buffering) => setIsBuffering(buffering)}
               onYouTubeActualQualityChange={(q, maxQ) => {
                 setActualQuality(q);
@@ -5453,6 +5540,7 @@ export function ArbokApp({
 
           {viewMode === "settings" && (
             <SettingsDialog
+              onOpenChangelog={() => setChangelogOpen(true)}
               onClose={() =>
                 handleSettingsDialogOpenChange(false, { restoreFocus: true })
               }
@@ -5977,6 +6065,26 @@ export function ArbokApp({
             handleMediaError();
           }
         }}
+      />
+
+      {whatsNewVersion && !changelogOpen && (
+        <WhatsNewCard
+          version={whatsNewVersion}
+          aboveMini={viewMode !== "player"}
+          onOpenChangelog={() => handleDismissWhatsNew(true)}
+          onDismiss={() => handleDismissWhatsNew(false)}
+        />
+      )}
+
+      <ChangelogModal
+        open={changelogOpen}
+        currentVersion={APP_VERSION}
+        repoUrl={
+          settings.otaRepo && /^https?:\/\//i.test(settings.otaRepo)
+            ? settings.otaRepo
+            : `https://github.com/${(settings.otaRepo || "luqiming19820311/Arbok1").trim()}`
+        }
+        onClose={() => setChangelogOpen(false)}
       />
 
       <ToastRegion toaster={toaster} data-agent-hidden>

@@ -354,18 +354,19 @@ export function YouTubeHdPlayer({
 
   useEffect(() => {
     if (process.env.NODE_ENV === "test") return;
+    const hostEl = hostRef.current;
     let cancelled = false;
     let pollTimer: number | null = null;
     readyRef.current = false;
 
     void loadYouTubeIframeApi()
       .then((YT) => {
-        if (cancelled || !hostRef.current) return;
-        hostRef.current.innerHTML = "";
+        if (cancelled || !hostEl) return;
+        hostEl.innerHTML = "";
         const mountNode = document.createElement("div");
         mountNode.style.width = "100%";
         mountNode.style.height = "100%";
-        hostRef.current.appendChild(mountNode);
+        hostEl.appendChild(mountNode);
 
         const initial = latestPropsRef.current;
         pendingInitialSeekRef.current =
@@ -481,7 +482,7 @@ export function YouTubeHdPlayer({
 
         let captionCheckTick = 0;
         pollTimer = window.setInterval(() => {
-          if (!readyRef.current || !playerRef.current) return;
+          if (cancelled || !readyRef.current || !playerRef.current) return;
           try {
             const t = playerRef.current.getCurrentTime();
             if (Number.isFinite(t) && t >= 0) {
@@ -519,11 +520,19 @@ export function YouTubeHdPlayer({
       pendingInitialSeekRef.current = null;
       if (pollTimer !== null) window.clearInterval(pollTimer);
       try {
+        playerRef.current?.pauseVideo();
+      } catch {
+        /* ignore */
+      }
+      try {
         playerRef.current?.destroy();
       } catch {
         /* ignore */
       }
       playerRef.current = null;
+      if (hostEl) {
+        hostEl.innerHTML = "";
+      }
     };
   }, [videoId]);
 

@@ -266,6 +266,7 @@ export interface AppSettings {
   autoDownloadUpdates?: boolean;
   updateChannel?: UpdateChannel;
   otaRepo?: string;
+  lastSeenVersion?: string;
   ttsEngine: TtsEngine;
   cloudTtsProvider: CloudTtsProviderId;
   cloudTtsModel: string;

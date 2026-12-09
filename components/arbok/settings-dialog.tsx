@@ -203,6 +203,7 @@ interface SettingsDialogProps {
   onLogoutBili: () => void;
   onSaveBiliCookie: () => Promise<void>;
   onRefreshEnv: () => Promise<void>;
+  onOpenChangelog?: () => void;
 }
 
 type DesktopUpdateState = {
@@ -317,6 +318,7 @@ export function SettingsDialog({
   onLogoutBili,
   onSaveBiliCookie,
   onRefreshEnv,
+  onOpenChangelog,
 }: SettingsDialogProps) {
   const cachePercent = Math.min(
     100,
@@ -3767,9 +3769,16 @@ export function SettingsDialog({
                         >
                           Arbok
                         </button>
-                        <span className="tabular-nums text-xs text-[var(--ui-muted-foreground)]">
+                        <button
+                          type="button"
+                          data-testid="about-version-btn"
+                          aria-label={`查看更新日志 V${APP_VERSION}`}
+                          title="点击查看更新日志"
+                          onClick={() => onOpenChangelog?.()}
+                          className="tabular-nums cursor-pointer rounded-md bg-[var(--ui-muted)] px-2 py-0.5 text-xs font-medium text-[var(--ui-muted-foreground)] transition-colors hover:bg-[var(--arbok-accent-soft)] hover:text-[var(--arbok-accent-text)]"
+                        >
                           版本 V{APP_VERSION}
-                        </span>
+                        </button>
                         {(APP_VERSION.includes("-") || isBetaChannel) && (
                           <span
                             className="rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
@@ -3791,6 +3800,15 @@ export function SettingsDialog({
                         style={{ color: updateStatusColor }}
                       >
                         <span>{updateStatusText}</span>
+                        {activeAvailable && onOpenChangelog && (
+                          <button
+                            type="button"
+                            onClick={onOpenChangelog}
+                            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-[var(--arbok-accent-text)] underline underline-offset-2 hover:opacity-85"
+                          >
+                            看看新版改了什么
+                          </button>
+                        )}
                         {activeIsPrerelease && activeAvailable && (
                           <span
                             className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
