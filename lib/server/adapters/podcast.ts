@@ -538,12 +538,34 @@ export async function parseRssFeed(
 
   for (const block of itemBlocks.slice(0, limit)) {
     const title = matchTag(block, "title");
-    const audioUrl =
-      matchAttr(block, "enclosure", "url") ||
-      matchAttr(block, "media:content", "url");
-    if (!title || !audioUrl) continue;
+    const enclosureUrl = matchAttr(block, "enclosure", "url");
+    const enclosureType = matchAttr(block, "enclosure", "type").toLowerCase();
+    const mediaContentUrl = matchAttr(block, "media:content", "url");
+    const mediaContentType = matchAttr(block, "media:content", "type").toLowerCase();
+    const isVideoMimeOrExt = (u: string, mime: string) =>
+      Boolean(u) &&
+      (mime.startsWith("video/") || /\.(mp4|m4v|mov|webm)(?:$|\?)/i.test(u));
 
-    const guid = matchTag(block, "guid") || matchTag(block, "id") || audioUrl;
+    let audioUrl = "";
+    let videoUrl: string | undefined;
+
+    if (enclosureUrl) {
+      if (isVideoMimeOrExt(enclosureUrl, enclosureType)) {
+        videoUrl = enclosureUrl;
+      } else {
+        audioUrl = enclosureUrl;
+      }
+    }
+    if (mediaContentUrl) {
+      if (isVideoMimeOrExt(mediaContentUrl, mediaContentType)) {
+        if (!videoUrl) videoUrl = mediaContentUrl;
+      } else if (!audioUrl) {
+        audioUrl = mediaContentUrl;
+      }
+    }
+    if (!title || (!audioUrl && !videoUrl)) continue;
+
+    const guid = matchTag(block, "guid") || matchTag(block, "id") || audioUrl || videoUrl!;
     const link = matchTag(block, "link") || matchAttr(block, "link", "href") || feedUrl;
     const pubDate = matchTag(block, "pubDate") || matchTag(block, "published");
     const durationSec =
@@ -572,7 +594,7 @@ export async function parseRssFeed(
       publishedAt: Number.isNaN(pubMs) ? undefined : pubMs,
       durationSec,
       positionSec: 0,
-      mediaType: "audio",
+      mediaType: videoUrl ? "video" : "audio",
       language,
       hasOfficialSub: false,
       isBilingual: false,
@@ -582,7 +604,8 @@ export async function parseRssFeed(
       coverKicker: "PODCAST",
       coverLabel: channelTitle.slice(0, 8),
       pageUrl: link,
-      audioUrl,
+      audioUrl: audioUrl || undefined,
+      videoUrl,
       transcript: [],
       guide: null,
       chat: [],

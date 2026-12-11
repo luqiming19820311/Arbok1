@@ -92,10 +92,12 @@ test("09-新增功能 UI: sidebar resize, Chinese title + chapters + segmented t
   expect(screen.getByText("缓存 1080p 本地播放")).toBeTruthy();
   await user.click(screen.getByText("720P"));
 
-  // Item 6: Bottom bar icon-only controls + removed 1080P select + 8-item More Menu
+  // Item 6: Bottom bar controls + removed 1080P select + 8-item More Menu
   const controlsBar = screen.getByTestId("player-controls-bar");
   expect(screen.queryByLabelText("视频清晰度")).toBeNull();
-  expect(within(controlsBar).getByRole("button", { name: "纯音频模式" })).toBeTruthy();
+  expect(within(controlsBar).getByRole("radiogroup", { name: "播放模式" })).toBeTruthy();
+  expect(within(controlsBar).getByRole("radio", { name: "音频" })).toBeTruthy();
+  expect(within(controlsBar).getByRole("radio", { name: "视频" })).toBeTruthy();
   expect(within(controlsBar).getByRole("button", { name: "语音播报" })).toBeTruthy();
   expect(within(controlsBar).getByRole("button", { name: "视频收藏" })).toBeTruthy();
   expect(within(controlsBar).getByRole("button", { name: /离线下载|已离线/ })).toBeTruthy();

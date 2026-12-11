@@ -76,6 +76,87 @@ export function isBundledBinaryPath(binPath: string | null): boolean {
   );
 }
 
+const DYLD_FATAL_SIGNALS = new Set(["SIGABRT", "SIGKILL", "SIGTRAP", "SIGSYS", "SIGBUS", "SIGSEGV"]);
+const DYLD_FATAL_RE = /dyld\[|Symbol not found|Library not loaded|built for macOS|image not found/i;
+const NATIVE_PROBED_BINS = new Set(["llama-mtmd-cli", "whisper-cli"]);
+
+interface BinaryHealthEntry {
+  ok: boolean;
+  reason?: string;
+}
+
+const binaryHealthCache = new Map<string, BinaryHealthEntry>();
+
+export function clearBinaryHealthCache(): void {
+  binaryHealthCache.clear();
+}
+
+export function extractDyldErrorSummary(raw: string): string | null {
+  const cleaned = raw.replace(/\r/g, "").trim();
+  if (!cleaned) return null;
+  const lines = cleaned
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const symbolLine = lines.find((l) => /Symbol not found|Library not loaded|image not found/i.test(l));
+  const osLine = lines.find((l) => /built for macOS/i.test(l));
+  if (symbolLine && osLine) {
+    const osMatch = osLine.match(/\(built for macOS[^)]*\)/i);
+    return osMatch ? `${symbolLine} ${osMatch[0]}` : symbolLine;
+  }
+  if (symbolLine) return symbolLine;
+  if (osLine) return osLine;
+  return null;
+}
+
+export function probeNativeBinaryHealth(binPath: string): BinaryHealthEntry {
+  const base = path.basename(binPath);
+  if (!NATIVE_PROBED_BINS.has(base)) {
+    return { ok: true };
+  }
+  const cached = binaryHealthCache.get(binPath);
+  if (cached) return cached;
+
+  const args = base === "whisper-cli" ? ["--help"] : ["--version"];
+  try {
+    execFileSync(binPath, args, {
+      encoding: "utf8",
+      timeout: 5000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const entry: BinaryHealthEntry = { ok: true };
+    binaryHealthCache.set(binPath, entry);
+    return entry;
+  } catch (err) {
+    const e = err as {
+      signal?: string | null;
+      status?: number | null;
+      stdout?: string | Buffer;
+      stderr?: string | Buffer;
+      message?: string;
+    };
+    const stdout = typeof e.stdout === "string" ? e.stdout : e.stdout?.toString("utf8") ?? "";
+    const stderr = typeof e.stderr === "string" ? e.stderr : e.stderr?.toString("utf8") ?? "";
+    const combined = `${stderr}\n${stdout}`;
+    const hasFatalSignal = Boolean(e.signal && DYLD_FATAL_SIGNALS.has(e.signal));
+    const hasDyldError = DYLD_FATAL_RE.test(combined);
+
+    if (hasFatalSignal || hasDyldError) {
+      const summary =
+        extractDyldErrorSummary(combined) ??
+        (e.signal ? `启动异常中断（${e.signal}）` : e.message?.slice(0, 120) ?? "无法在当前系统运行");
+      const entry: BinaryHealthEntry = { ok: false, reason: summary };
+      binaryHealthCache.set(binPath, entry);
+      return entry;
+    }
+
+    // whisper-cli --help may exit non-zero while printing usage text; treat as runnable if not crashed.
+    const entry: BinaryHealthEntry = { ok: true };
+    binaryHealthCache.set(binPath, entry);
+    return entry;
+  }
+}
+
 export function resolveBinary(candidates: string[]): string | null {
   const bareNames: string[] = [];
   const seenNames = new Set<string>();
@@ -95,7 +176,9 @@ export function resolveBinary(candidates: string[]): string | null {
     for (const name of bareNames) {
       const candidatePath = path.join(/*turbopackIgnore: true*/ dir, name);
       if (isExecutableFile(candidatePath)) {
-        return candidatePath;
+        if (probeNativeBinaryHealth(candidatePath).ok) {
+          return candidatePath;
+        }
       }
     }
   }
@@ -108,14 +191,19 @@ export function resolveBinary(candidates: string[]): string | null {
   // 2. Fallback to system / Homebrew paths
   for (const candidate of candidates) {
     if (candidate.startsWith("/") && isExecutableFile(candidate)) {
-      return candidate;
+      if (probeNativeBinaryHealth(candidate).ok) {
+        return candidate;
+      }
+      continue;
     }
     try {
       const found = execFileSync("/usr/bin/which", [candidate], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
-      if (found && isExecutableFile(found)) return found;
+      if (found && isExecutableFile(found) && probeNativeBinaryHealth(found).ok) {
+        return found;
+      }
     } catch {
       // Try next candidate path.
     }

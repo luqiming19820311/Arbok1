@@ -57,7 +57,6 @@ import {
   CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
-  HeadphonesIcon,
   LanguagesIcon,
   LocateFixedIcon,
   Maximize2Icon,
@@ -133,6 +132,7 @@ interface ImmersivePlayerProps {
   isBuffering: boolean;
   isDemoPlaceholder: boolean;
   fetchingSubtitles: boolean;
+  matchingVideo?: boolean;
   mediaError: string | null;
   volume: number;
   videoStreamUrl: string | null;
@@ -307,6 +307,7 @@ export function ImmersivePlayer({
   isBuffering,
   isDemoPlaceholder,
   fetchingSubtitles,
+  matchingVideo = false,
   mediaError,
   volume,
   videoStreamUrl,
@@ -629,7 +630,9 @@ export function ImmersivePlayer({
   }
 
   const meta = getPlatformMeta(episode.platform);
-  const showVideo = episode.mediaType === "video" && !audioOnly;
+  const hasVideoSource =
+    episode.mediaType === "video" || Boolean(episode.videoUrl);
+  const showVideo = hasVideoSource && !audioOnly;
   const canBilingual = episode.transcript.length > 0;
   const hasUntranslated = episode.transcript.some((s) => !s.zh?.trim());
 
@@ -1734,22 +1737,31 @@ export function ImmersivePlayer({
                     </SelectContent>
                   </Select>
 
-                  {episode.mediaType === "video" ? (
-                    <IconTooltip label="纯音频模式">
-                      <Toggle
-                        pressed={audioOnly}
-                        aria-label="纯音频模式"
-                        className="size-8 shrink-0 p-0"
-                        onPressedChange={onAudioOnlyChange}
-                      >
-                        <ToggleIcon>
-                          <HeadphonesIcon className="size-4" />
-                        </ToggleIcon>
-                      </Toggle>
-                    </IconTooltip>
+                  {hasVideoSource ? (
+                    <SegmentedControl
+                      aria-label="播放模式"
+                      value={audioOnly ? "audio" : "video"}
+                      onValueChange={(next) => {
+                        if (next === "audio") onAudioOnlyChange(true);
+                        else if (next === "video") onAudioOnlyChange(false);
+                      }}
+                      className="shrink-0"
+                    >
+                      <SegmentedControlIndicator />
+                      <SegmentedControlItem value="audio" className="px-2.5 text-xs">
+                        音频
+                      </SegmentedControlItem>
+                      <SegmentedControlItem value="video" className="px-2.5 text-xs">
+                        视频
+                      </SegmentedControlItem>
+                    </SegmentedControl>
                   ) : (
                     <span className="shrink-0 whitespace-nowrap rounded bg-[var(--ui-muted)] px-2 py-1 text-xs text-[var(--ui-muted-foreground)]">
-                      {episode.platform === "local" ? "本地离线音频" : "纯音频播客流"}
+                      {episode.platform === "local"
+                        ? "本地离线音频"
+                        : matchingVideo
+                          ? "正在匹配视频…"
+                          : "纯音频播客流"}
                     </span>
                   )}
                 </div>

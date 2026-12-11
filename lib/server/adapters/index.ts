@@ -15,6 +15,7 @@ import {
   parseRssFeed,
   parseXiaoyuzhouUrl,
 } from "./podcast";
+import { enrichPodcastEpisodesWithYouTubeVideos } from "./podcast-video";
 import { parseYouTubeUrl, resolveYouTubeStreamAndSubtitles } from "./youtube";
 
 export interface IngestResult {
@@ -81,6 +82,17 @@ export async function ingestUrl(
     parsed = await parseApplePodcastsUrl(url, options);
   } else {
     parsed = await parseRssFeed(url, options);
+  }
+
+  if (parsed.episodes.length > 0) {
+    const firstPlatform = parsed.subscription?.platform ?? parsed.episodes[0].platform;
+    if (firstPlatform === "podcast" || firstPlatform === "xiaoyuzhou") {
+      const showName = parsed.subscription?.name ?? parsed.episodes[0].channel;
+      await enrichPodcastEpisodesWithYouTubeVideos(showName, parsed.episodes, {
+        sourceUrl: parsed.subscription?.sourceUrl ?? url,
+        fetchImpl: options?.fetchImpl,
+      });
+    }
   }
 
   if (parsed.subscription) {
@@ -274,21 +286,40 @@ export async function fetchOfficialSubtitlesForEpisode(
       notice: resolved.subtitleNotice,
       needLogin: resolved.needLogin,
     };
-  } else if (ep.platform === "podcast" && ep.subId && (options?.force || ep.transcript.length === 0)) {
-    const sub = listSubscriptions().find((s) => s.id === ep.subId);
-    if (sub?.sourceUrl) {
-      const official = await fetchPodcastOfficialTranscriptForEpisode(
-        sub.sourceUrl,
-        {
-          externalId: ep.externalId,
-          audioUrl: ep.audioUrl,
-          title: ep.title,
-        },
-        options?.fetchImpl
-      );
-      if (official.length > 0) {
-        const saved = replaceEpisodeTranscript(ep.id, official);
-        return { transcript: saved, description: ep.description };
+  } else if (
+    (ep.platform === "podcast" || ep.platform === "xiaoyuzhou") &&
+    (options?.force || ep.transcript.length === 0)
+  ) {
+    if (ep.platform === "podcast" && ep.subId) {
+      const sub = listSubscriptions().find((s) => s.id === ep.subId);
+      if (sub?.sourceUrl) {
+        const official = await fetchPodcastOfficialTranscriptForEpisode(
+          sub.sourceUrl,
+          {
+            externalId: ep.externalId,
+            audioUrl: ep.audioUrl,
+            title: ep.title,
+          },
+          options?.fetchImpl
+        );
+        if (official.length > 0) {
+          const saved = replaceEpisodeTranscript(ep.id, official);
+          return { transcript: saved, description: ep.description };
+        }
+      }
+    }
+    if (ep.videoUrl && /youtube\.com|youtu\.be/i.test(ep.videoUrl)) {
+      try {
+        const resolved = await resolveYouTubeStreamAndSubtitles(ep.videoUrl, {
+          fetchSubtitles: true,
+          fetchImpl: options?.fetchImpl,
+        });
+        if (resolved.transcript.length > 0) {
+          const saved = replaceEpisodeTranscript(ep.id, resolved.transcript);
+          return { transcript: saved, description: ep.description };
+        }
+      } catch {
+        // Non-blocking fallback if companion YouTube video has no accessible captions.
       }
     }
   }

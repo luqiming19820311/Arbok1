@@ -238,7 +238,22 @@ export async function proxyEpisodeMediaStream(
         ? ep.videoUrl ?? ep.audioUrl
         : ep.audioUrl ?? ep.videoUrl;
 
-    if (!targetUrl || expired || qualityChanged) {
+    // Companion YouTube video linked to a podcast/xiaoyuzhou episode:
+    // keep the canonical YouTube watch URL in DB (for IFrame embed) and resolve
+    // a fresh direct video stream URL on demand when proxying video bytes.
+    if (
+      options.mode === "video" &&
+      ep.platform !== "youtube" &&
+      targetUrl &&
+      /(?:youtube\.com\/watch|youtu\.be\/)/i.test(targetUrl)
+    ) {
+      const resolved = await resolveYouTubeStreamAndSubtitles(targetUrl, {
+        fetchSubtitles: false,
+        quality: options.quality,
+        fetchImpl: doFetch,
+      });
+      targetUrl = resolved.videoUrl ?? resolved.audioUrl ?? ep.audioUrl;
+    } else if (!targetUrl || expired || qualityChanged) {
       const fresh = await refreshEpisodeStreamUrls(ep, doFetch, options.quality);
       targetUrl =
         options.mode === "video"

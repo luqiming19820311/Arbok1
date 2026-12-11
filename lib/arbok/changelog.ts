@@ -13,6 +13,28 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.0-beta.13",
+    date: "2026-12-11",
+    items: [
+      {
+        kind: "fix",
+        text: "修复本地离线 ASR（Qwen3-ASR）在 macOS 15 上因内置引擎二进制版本过高导致 SIGABRT 崩溃的问题，固定 macOS 15 构建目标并新增启动探活与宿主机引擎自动回退",
+      },
+      {
+        kind: "new",
+        text: "新增播客视频自动关联（支持小宇宙 / RSS 播客自动匹配对应 YouTube 16:9 视频版，覆盖十字路口Crossing、42章经、张小珺、All-In 等双栖节目及任意播客自动发现）",
+      },
+      {
+        kind: "new",
+        text: "播放控制栏倍速选择器右侧新增「音频 / 视频」双态切换控件，支持有视频源的播客与视频单集无缝切换观看视频或纯音频收听",
+      },
+      {
+        kind: "improve",
+        text: "已订阅的播客单集打开时支持按需静默匹配配套视频与官方字幕，并补充 ASR 异常中断时的具体错误诊断摘要",
+      },
+    ],
+  },
+  {
     version: "0.3.0-beta.12",
     date: "2026-12-09",
     items: [

@@ -246,8 +246,19 @@ export async function runIsolatedSubprocess(
         return;
       }
       if (sig) {
+        const stderrDetail = stderr
+          .replace(/\r/g, "")
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-3)
+          .join(" | ")
+          .slice(0, 260);
+        const detailSuffix = stderrDetail ? `（${stderrDetail}）` : "";
         reject(
-          new Error(`ASR 子进程异常中断（信号 ${sig}），主程序未受影响，可直接重试`)
+          new Error(
+            `ASR 子进程异常中断（信号 ${sig}）${detailSuffix}，主程序未受影响，可直接重试`
+          )
         );
         return;
       }

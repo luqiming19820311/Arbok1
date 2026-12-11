@@ -503,6 +503,46 @@ function verifyZeroHomebrewRefs() {
     );
   }
 
+  // Verify Mach-O minimum macOS deployment target (prevent accidentally shipping macOS 26-only bottles)
+  const maxAllowedMajor =
+    process.env.ARBOK_ALLOW_MACOS26_BINS === "1" ? 99 : 15;
+  const tooNewBins = [];
+  let highestMinos = "0.0";
+  for (const filePath of filesToCheck) {
+    try {
+      const vtoolOut = execFileSync("/usr/bin/vtool", ["-show-build", filePath], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const minosMatch = vtoolOut.match(/\bminos\s+(\d+(?:\.\d+)?)/);
+      if (minosMatch) {
+        const minos = minosMatch[1];
+        const major = Number.parseInt(minos.split(".")[0], 10);
+        if (
+          Number.isFinite(major) &&
+          major > Number.parseInt(highestMinos.split(".")[0], 10)
+        ) {
+          highestMinos = minos;
+        }
+        if (Number.isFinite(major) && major > maxAllowedMajor) {
+          tooNewBins.push(`${path.basename(filePath)} (minos=${minos})`);
+        }
+      }
+    } catch {
+      // Non-Mach-O or vtool unavailable; skip minos check for this file.
+    }
+  }
+  if (tooNewBins.length > 0) {
+    throw new Error(
+      `Bundled binaries require macOS > ${maxAllowedMajor}.x and will crash with SIGABRT/dyld on macOS 15:\n` +
+        `${tooNewBins.join("\n")}\n` +
+        `Build on macOS 15 (or pass ARBOK_ALLOW_MACOS26_BINS=1 to override).`
+    );
+  }
+  console.log(
+    `[bundled-bins] Verified macOS deployment target compatibility (max minos=${highestMinos} <= ${maxAllowedMajor}.x)`
+  );
+
   // Smoke-test all 4 bundled binaries with a stripped PATH (simulating a clean Mac)
   const cleanEnv = {
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin",

@@ -804,6 +804,11 @@ export function upsertEpisodeByExternalId(ep: Episode): {
     const nextSubId = existing.subId ?? ep.subId ?? undefined;
     const nextDuration = ep.durationSec > 0 ? ep.durationSec : existing.durationSec;
     const nextPublishedAt = ep.publishedAt ?? existing.publishedAt;
+    const nextVideoUrl = ep.videoUrl ?? existing.videoUrl;
+    const nextMediaType: "audio" | "video" =
+      ep.mediaType === "video" || Boolean(nextVideoUrl)
+        ? "video"
+        : existing.mediaType;
     const changed =
       nextTitle !== existing.title ||
       nextChannel !== existing.channel ||
@@ -813,6 +818,7 @@ export function upsertEpisodeByExternalId(ep: Episode): {
       (nextSubId ?? null) !== (existing.subId ?? null) ||
       nextDuration !== existing.durationSec ||
       nextPublishedAt !== existing.publishedAt ||
+      nextMediaType !== existing.mediaType ||
       (ep.audioUrl && ep.audioUrl !== existing.audioUrl) ||
       (ep.videoUrl && ep.videoUrl !== existing.videoUrl);
 
@@ -822,8 +828,9 @@ export function upsertEpisodeByExternalId(ep: Episode): {
       description: nextDesc,
       date: nextDate,
       subId: nextSubId,
+      mediaType: nextMediaType,
       audioUrl: ep.audioUrl ?? existing.audioUrl,
-      videoUrl: ep.videoUrl ?? existing.videoUrl,
+      videoUrl: nextVideoUrl,
       streamExpiresAt: ep.streamExpiresAt ?? existing.streamExpiresAt,
       durationSec: nextDuration,
       coverUrl: nextCover,
@@ -871,6 +878,7 @@ export function updateEpisodeFields(
     localFilePath?: string | null;
     downloadStatus?: string;
     subtitleStatus?: string;
+    mediaType?: "audio" | "video";
     audioUrl?: string;
     videoUrl?: string;
     streamExpiresAt?: number;
@@ -960,6 +968,12 @@ export function updateEpisodeFields(
   if (typeof patch.subtitleStatus === "string") {
     db.prepare("UPDATE episodes SET subtitle_status = ? WHERE id = ?").run(
       patch.subtitleStatus,
+      episodeId
+    );
+  }
+  if (patch.mediaType === "audio" || patch.mediaType === "video") {
+    db.prepare("UPDATE episodes SET media_type = ? WHERE id = ?").run(
+      patch.mediaType,
       episodeId
     );
   }

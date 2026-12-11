@@ -346,6 +346,8 @@ export function ArbokApp({
   const [streamVersion, setStreamVersion] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [audioOnly, setAudioOnly] = useState(false);
+  const [matchingVideoEpId, setMatchingVideoEpId] = useState<string | null>(null);
+  const matchedPodcastVideoKeysRef = useRef<Set<string>>(new Set());
   const [videoQuality, setVideoQuality] = useState("1080P");
   const [actualQuality, setActualQuality] = useState<string | null>(null);
   const [maxAvailableQuality, setMaxAvailableQuality] = useState<string | null>(
@@ -646,11 +648,16 @@ export function ArbokApp({
     : volume;
 
   const currentIsDemoPlaceholder = isDemoPlaceholder(currentEpisode);
+  const currentHasVideo =
+    currentEpisode.mediaType === "video" || Boolean(currentEpisode.videoUrl);
 
-  const rawYouTubeVideoId =
-    currentEpisode.platform === "youtube" && !currentIsDemoPlaceholder
+  const rawYouTubeVideoId = !currentIsDemoPlaceholder
+    ? currentEpisode.platform === "youtube"
       ? extractYouTubeVideoId(currentEpisode.externalId, currentEpisode.pageUrl)
-      : null;
+      : currentEpisode.videoUrl
+        ? extractYouTubeVideoId(undefined, currentEpisode.videoUrl)
+        : null
+    : null;
 
   const isVideoSurfaceVisible =
     viewMode === "player" || (pipActive && pipMode === "floating");
@@ -659,7 +666,7 @@ export function ArbokApp({
     hydrated &&
     isBrowserBackendEnabled() &&
     isVideoSurfaceVisible &&
-    currentEpisode.mediaType === "video" &&
+    currentHasVideo &&
     !audioOnly &&
     !(currentEpisode.isOffline && currentEpisode.localFilePath) &&
     Boolean(rawYouTubeVideoId) &&
@@ -671,7 +678,7 @@ export function ArbokApp({
     hydrated &&
     isBrowserBackendEnabled() &&
     isVideoSurfaceVisible &&
-    currentEpisode.mediaType === "video" &&
+    currentHasVideo &&
     !audioOnly &&
     !currentIsDemoPlaceholder &&
     !useYouTubeHd;
@@ -686,7 +693,7 @@ export function ArbokApp({
     !useYouTubeHd &&
     !useVideoElement &&
     !currentIsDemoPlaceholder &&
-    (currentEpisode.mediaType === "audio" || audioOnly || isPlaying);
+    (!currentHasVideo || audioOnly || isPlaying);
 
   const audioStreamUrl = shouldUseAudioElement
     ? `/api/episodes/${encodeURIComponent(currentEpisode.id)}/stream?mode=audio&v=${streamVersion}`
@@ -703,6 +710,92 @@ export function ArbokApp({
       unloadMediaElement(videoRef.current);
     }
   }, [videoStreamUrl]);
+
+  useEffect(() => {
+    if (!hydrated || !isBrowserBackendEnabled() || viewMode !== "player") return;
+    if (
+      currentIsDemoPlaceholder ||
+      currentHasVideo ||
+      (currentEpisode.platform !== "podcast" &&
+        currentEpisode.platform !== "xiaoyuzhou")
+    ) {
+      return;
+    }
+    const lookupKey = currentEpisode.subId ?? currentEpisode.id;
+    if (matchedPodcastVideoKeysRef.current.has(lookupKey)) return;
+    matchedPodcastVideoKeysRef.current.add(lookupKey);
+
+    let cancelled = false;
+    const epId = currentEpisode.id;
+    setMatchingVideoEpId(epId);
+
+    void fetch(`/api/episodes/${encodeURIComponent(epId)}/match-video`, {
+      method: "POST",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            matchedCount?: number;
+            episode?: Episode;
+            updatedEpisodes?: Episode[];
+          } | null
+        ) => {
+          if (cancelled || !data) return;
+          const updates = data.updatedEpisodes ?? (data.episode?.videoUrl ? [data.episode] : []);
+          if (updates.length === 0) return;
+          const byId = new Map(updates.map((u) => [u.id, u]));
+          const matchedCurrent = byId.get(epId);
+          if (matchedCurrent && latestEpisodeRef.current.id === epId) {
+            const livePos = getLivePlaybackPosition();
+            if (livePos > 0) {
+              armPendingSeek(livePos);
+            }
+          }
+          setEpisodes((prev) =>
+            prev.map((item) => {
+              const next = byId.get(item.id);
+              if (!next) return item;
+              return {
+                ...item,
+                videoUrl: next.videoUrl ?? item.videoUrl,
+                mediaType: next.mediaType ?? item.mediaType,
+                coverUrl: next.coverUrl ?? item.coverUrl,
+                durationSec: next.durationSec || item.durationSec,
+              };
+            })
+          );
+          if (
+            matchedCurrent?.videoUrl &&
+            latestEpisodeRef.current.id === epId &&
+            latestEpisodeRef.current.transcript.length === 0
+          ) {
+            void handleFetchOfficialSubtitles(epId, false);
+          }
+        }
+      )
+      .catch(() => {
+        // Non-blocking best-effort video discovery.
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setMatchingVideoEpId((prev) => (prev === epId ? null : prev));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    hydrated,
+    viewMode,
+    currentEpisode.id,
+    currentEpisode.subId,
+    currentEpisode.platform,
+    currentHasVideo,
+    currentIsDemoPlaceholder,
+  ]);
 
   useEffect(() => {
     if (!isBrowserBackendEnabled()) return;
@@ -1254,13 +1347,13 @@ export function ArbokApp({
       } else if (
         event.key.toLowerCase() === "a" &&
         viewMode === "player" &&
-        currentEpisode.mediaType === "video"
+        currentHasVideo
       ) {
-        setAudioOnly((prev) => !prev);
+        handleAudioOnlyChange(!audioOnly);
       } else if (
         event.key.toLowerCase() === "p" &&
         viewMode === "player" &&
-        currentEpisode.mediaType === "video"
+        currentHasVideo
       ) {
         event.preventDefault();
         void handleTogglePip();
@@ -2039,7 +2132,7 @@ export function ArbokApp({
       return;
     }
 
-    if (currentEpisode.mediaType !== "video") {
+    if (!currentHasVideo) {
       toaster.info("当前单集为纯音频播客，仅视频单集支持画中画播放");
       return;
     }
@@ -2258,7 +2351,7 @@ export function ArbokApp({
     const shouldAutoPip =
       leavingPlayer &&
       isPlaying &&
-      currentEpisode.mediaType === "video" &&
+      currentHasVideo &&
       !audioOnly;
 
     if (viewMode === "settings") {
@@ -2319,7 +2412,7 @@ export function ArbokApp({
       }
       const fromPlayer = viewMode === "player";
       const shouldAutoPipForSettings =
-        isPlaying && currentEpisode.mediaType === "video" && !audioOnly;
+        isPlaying && currentHasVideo && !audioOnly;
       if (shouldAutoPipForSettings && (!pipActive || pipMode !== "floating")) {
         const livePos = getLivePlaybackPosition();
         if (!fromPlayer) {
@@ -2454,7 +2547,7 @@ export function ArbokApp({
     const target = episodes.find((e) => e.id === epId);
     const videoStaysMounted =
       !switching &&
-      currentEpisode.mediaType === "video" &&
+      currentHasVideo &&
       !audioOnly &&
       (viewMode === "player" || (pipActive && pipMode === "floating"));
     const prevLivePos = getLivePlaybackPosition();
@@ -2469,7 +2562,12 @@ export function ArbokApp({
     setMediaError(null);
     if (switching) {
       stopTtsDubbing();
-      if (pipActive && target && target.mediaType !== "video") {
+      if (
+        pipActive &&
+        target &&
+        target.mediaType !== "video" &&
+        !target.videoUrl
+      ) {
         void handleTogglePip(false);
       }
       setActualQuality(null);
@@ -5311,7 +5409,7 @@ export function ArbokApp({
           {(viewMode === "player" ||
             (pipActive &&
               pipMode === "floating" &&
-              currentEpisode.mediaType === "video" &&
+              currentHasVideo &&
               !audioOnly)) && (
             <div
               className={
@@ -5330,6 +5428,7 @@ export function ArbokApp({
               isBuffering={isBuffering}
               isDemoPlaceholder={currentIsDemoPlaceholder}
               fetchingSubtitles={fetchingSubtitlesEpId === currentEpisode.id}
+              matchingVideo={matchingVideoEpId === currentEpisode.id}
               mediaError={mediaError}
               volume={volume}
               videoStreamUrl={videoStreamUrl}
