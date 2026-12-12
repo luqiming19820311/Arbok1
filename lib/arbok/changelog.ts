@@ -13,6 +13,24 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.0-beta.14",
+    date: "2026-12-12",
+    items: [
+      {
+        kind: "fix",
+        text: "修复 YouTube 播放列表新版 lockupViewModel 节点漏解析问题，恢复 All-In、罗永浩的十字路口、乱翻书等小宇宙/RSS 播客的 16:9 配套视频匹配",
+      },
+      {
+        kind: "improve",
+        text: "优先拉取 YouTube 长视频专属列表（UULF）并按节目语言自动携带 hl=zh-CN/en，避免代理地区自动翻译标题导致中文播客匹配失效",
+      },
+      {
+        kind: "new",
+        text: "纯音频播客控制栏倍速右侧新增「匹配视频」手动重试按钮，老订阅单集匹配成功后立即解锁视频播放器与「音频 / 视频」双态切换",
+      },
+    ],
+  },
+  {
     version: "0.3.0-beta.13",
     date: "2026-12-11",
     items: [

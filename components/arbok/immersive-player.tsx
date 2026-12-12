@@ -133,6 +133,7 @@ interface ImmersivePlayerProps {
   isDemoPlaceholder: boolean;
   fetchingSubtitles: boolean;
   matchingVideo?: boolean;
+  onMatchVideo?: () => void;
   mediaError: string | null;
   volume: number;
   videoStreamUrl: string | null;
@@ -308,6 +309,7 @@ export function ImmersivePlayer({
   isDemoPlaceholder,
   fetchingSubtitles,
   matchingVideo = false,
+  onMatchVideo,
   mediaError,
   volume,
   videoStreamUrl,
@@ -1756,13 +1758,27 @@ export function ImmersivePlayer({
                       </SegmentedControlItem>
                     </SegmentedControl>
                   ) : (
-                    <span className="shrink-0 whitespace-nowrap rounded bg-[var(--ui-muted)] px-2 py-1 text-xs text-[var(--ui-muted-foreground)]">
-                      {episode.platform === "local"
-                        ? "本地离线音频"
-                        : matchingVideo
-                          ? "正在匹配视频…"
-                          : "纯音频播客流"}
-                    </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="shrink-0 whitespace-nowrap rounded bg-[var(--ui-muted)] px-2 py-1 text-xs text-[var(--ui-muted-foreground)]">
+                        {episode.platform === "local"
+                          ? "本地离线音频"
+                          : matchingVideo
+                            ? "正在匹配视频…"
+                            : "纯音频播客流"}
+                      </span>
+                      {(episode.platform === "podcast" ||
+                        episode.platform === "xiaoyuzhou") &&
+                        onMatchVideo &&
+                        !matchingVideo && (
+                          <Button
+                            aria-label="匹配配套视频"
+                            className="h-7 shrink-0 whitespace-nowrap px-2 text-xs"
+                            onClick={onMatchVideo}
+                          >
+                            匹配视频
+                          </Button>
+                        )}
+                    </div>
                   )}
                 </div>
 

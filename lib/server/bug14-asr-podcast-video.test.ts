@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Episode } from "@/components/arbok/types";
 import { parseRssFeed } from "./adapters/podcast";
+import { extractVideosFromYtInitialData } from "./adapters/youtube-fast";
 import {
   bestMatchVideoForEpisode,
   clearPodcastVideoCaches,
@@ -257,5 +258,106 @@ describe("Bug 14 — Local ASR dyld fallback & Podcast YouTube video enrichment"
     expect(parsed.episodes[0].mediaType).toBe("video");
     expect(parsed.episodes[0].audioUrl).toBe("https://cdn.example.com/ep1.mp3");
     expect(parsed.episodes[0].videoUrl).toBe("https://cdn.example.com/ep1.mp4");
+  });
+
+  it("extracts YouTube playlist videos from both lockupViewModel and playlistVideoRenderer and fetches UULF with locale hl", async () => {
+    const sampleHtml = `<script>var ytInitialData = ${JSON.stringify({
+      contents: [
+        {
+          lockupViewModel: {
+            contentId: "G5w7EyF-aFQ",
+            metadata: {
+              lockupMetadataViewModel: {
+                title: {
+                  content:
+                    "Anthropic Goes Public, Nvidia in Crisis, Markets Tank, Open Source Crackdown?",
+                },
+              },
+            },
+            contentImage: {
+              thumbnailViewModel: {
+                overlays: [{ badge: { text: "1:12:05" } }],
+              },
+            },
+          },
+        },
+        {
+          playlistVideoRenderer: {
+            videoId: "1bR0gtecoHU",
+            title: { runs: [{ text: "Databricks CEO: AGI Is Already Here" }] },
+            lengthSeconds: "3600",
+          },
+        },
+      ],
+    })};</script>`;
+    const extracted = extractVideosFromYtInitialData(sampleHtml);
+    expect(extracted).toHaveLength(2);
+    expect(extracted[0]).toMatchObject({
+      videoId: "G5w7EyF-aFQ",
+      durationSec: 4325,
+    });
+    expect(extracted[1]).toMatchObject({
+      videoId: "1bR0gtecoHU",
+      durationSec: 3600,
+    });
+
+    const requestedUrls: string[] = [];
+    const zhEp = makePodcastEpisode({
+      id: "ep-xyz-luo-1",
+      subId: "sub-xyz-68981df29e7bcd326eb91d88",
+      channel: "罗永浩的十字路口",
+      title: "张国伟×罗永浩！用貌似最不正经的方式，坚持生命中最认真对待的事",
+      publishedAt: Date.parse("2026-12-01T00:00:00Z"),
+    });
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("list=UULF33VP_gIBzCVcEvaGKBocZA")) {
+        return new Response(
+          `<script>var ytInitialData = ${JSON.stringify({
+            items: [
+              {
+                lockupViewModel: {
+                  contentId: "Xb26slYrPuI",
+                  metadata: {
+                    lockupMetadataViewModel: {
+                      title: {
+                        content:
+                          "张国伟×罗永浩！用貌似最不正经的方式，坚持生命中最认真对待的事｜罗永浩的十字路口",
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          })};</script>`,
+          { status: 200 }
+        );
+      }
+      if (url.includes("youtube.com/oembed")) {
+        return new Response(JSON.stringify({ width: 200, height: 113 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("", { status: 404 });
+    };
+
+    const count = await enrichPodcastEpisodesWithYouTubeVideos(
+      "罗永浩的十字路口",
+      [zhEp],
+      {
+        sourceUrl: "https://www.xiaoyuzhoufm.com/podcast/68981df29e7bcd326eb91d88",
+        fetchImpl: mockFetch,
+      }
+    );
+    expect(count).toBe(1);
+    expect(zhEp.videoUrl).toBe("https://www.youtube.com/watch?v=Xb26slYrPuI");
+    expect(zhEp.mediaType).toBe("video");
+    expect(
+      requestedUrls.some(
+        (u) => u.includes("list=UULF33VP_gIBzCVcEvaGKBocZA") && u.includes("hl=zh-CN")
+      )
+    ).toBe(true);
   });
 });

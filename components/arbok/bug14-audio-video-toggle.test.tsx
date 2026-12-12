@@ -118,5 +118,6 @@ describe("Bug 14 — Podcast audio/video segmented switch in controls bar", () =
     const controlsBar = screen.getByTestId("player-controls-bar");
     expect(within(controlsBar).queryByRole("radiogroup", { name: "播放模式" })).toBeNull();
     expect(within(controlsBar).getByText("纯音频播客流")).toBeTruthy();
+    expect(within(controlsBar).getByRole("button", { name: "匹配配套视频" })).toBeTruthy();
   });
 });

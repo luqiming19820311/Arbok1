@@ -16,9 +16,11 @@ export interface CandidateVideo {
 }
 
 const BUILTIN_CHANNELS_BY_KEY: Record<string, string> = {
-  // Verified 16:9 video podcast channels (referenced from SubCast curated_video)
+  // Verified 16:9 video podcast channels (referenced from SubCast curated_video & verified live)
   crossing: "UCqoy3g7ZH24j2mLOq_nbKrQ",
   十字路口crossing: "UCqoy3g7ZH24j2mLOq_nbKrQ",
+  罗永浩的十字路口: "UC33VP_gIBzCVcEvaGKBocZA",
+  乱翻书: "UC0nqbhVSVHP9KVkHHBn58sw",
   "42章经": "UCirUGhuiz6m85eKO8n3Picw",
   "42zhangjing": "UCirUGhuiz6m85eKO8n3Picw",
   张小珺: "UC3Sv1JuKpbOx3csUO8FAo5g",
@@ -45,6 +47,8 @@ const BUILTIN_CHANNELS_BY_KEY: Record<string, string> = {
 
 const BUILTIN_CHANNELS_BY_XYZ_PID: Record<string, string> = {
   "60502e253c92d4f62c2a9577": "UCqoy3g7ZH24j2mLOq_nbKrQ", // 十字路口Crossing
+  "68981df29e7bcd326eb91d88": "UC33VP_gIBzCVcEvaGKBocZA", // 罗永浩的十字路口
+  "61358d971c5d56efe5bcb5d2": "UC0nqbhVSVHP9KVkHHBn58sw", // 乱翻书
   "648b0b641c48983391a63f98": "UCirUGhuiz6m85eKO8n3Picw", // 42章经
   "5e91543a418a84a04666d32f": "UCESLZhusAkFfsNsApnjF_Cg", // All-In
 };
@@ -264,14 +268,20 @@ export function resolveRealWidescreenMatches(
   return out;
 }
 
+function preferChineseLocale(showName: string, episodes: Array<{ title: string }>): boolean {
+  const sample = `${showName} ${episodes.slice(0, 5).map((e) => e.title).join(" ")}`;
+  return /[\u4e00-\u9fff]/.test(sample);
+}
+
 async function fetchTextSafe(
   url: string,
   fetchImpl: typeof fetch,
-  timeoutMs = 7000
+  timeoutMs = 7000,
+  acceptLanguage = "zh-CN,zh;q=0.9,en;q=0.8"
 ): Promise<string | null> {
   try {
     const res = await fetchImpl(url, {
-      headers: { "User-Agent": YT_WEB_UA, "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8" },
+      headers: { "User-Agent": YT_WEB_UA, "Accept-Language": acceptLanguage },
       redirect: "follow",
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -330,19 +340,39 @@ async function fetchFeedVideos(channelId: string, fetchImpl: typeof fetch): Prom
   }));
 }
 
-async function fetchChannelVideos(channelId: string, fetchImpl: typeof fetch): Promise<CandidateVideo[]> {
-  const cached = channelVideosCache.get(channelId);
+async function fetchChannelVideos(
+  channelId: string,
+  fetchImpl: typeof fetch,
+  preferZh: boolean
+): Promise<CandidateVideo[]> {
+  const cacheKey = `${channelId}:${preferZh ? "zh" : "en"}`;
+  const cached = channelVideosCache.get(cacheKey);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.videos;
 
+  const hl = preferZh ? "zh-CN" : "en";
+  const acceptLang = preferZh ? "zh-CN,zh;q=0.9" : "en-US,en;q=0.9";
+  const longFormList = `UULF${channelId.slice(2)}`;
   const uploadsList = `UU${channelId.slice(2)}`;
-  const [feed, playlistHtml] = await Promise.all([
+  const [feed, longFormHtml, uploadsHtml] = await Promise.all([
     fetchFeedVideos(channelId, fetchImpl),
-    fetchTextSafe(`https://www.youtube.com/playlist?list=${uploadsList}`, fetchImpl, 7000),
+    fetchTextSafe(
+      `https://www.youtube.com/playlist?list=${longFormList}&hl=${hl}`,
+      fetchImpl,
+      7500,
+      acceptLang
+    ),
+    fetchTextSafe(
+      `https://www.youtube.com/playlist?list=${uploadsList}&hl=${hl}`,
+      fetchImpl,
+      7500,
+      acceptLang
+    ),
   ]);
   const out = [...feed];
   const byId = new Map(out.map((v) => [v.id, v]));
-  if (playlistHtml) {
-    for (const entry of extractVideosFromYtInitialData(playlistHtml)) {
+  const mergeHtml = (html: string | null) => {
+    if (!html) return;
+    for (const entry of extractVideosFromYtInitialData(html)) {
       const existing = byId.get(entry.videoId);
       if (existing) {
         if (!existing.durationSec && entry.durationSec) existing.durationSec = entry.durationSec;
@@ -357,33 +387,42 @@ async function fetchChannelVideos(channelId: string, fetchImpl: typeof fetch): P
         out.push(v);
       }
     }
-  }
-  if (out.length > 0) channelVideosCache.set(channelId, { videos: out, at: Date.now() });
+  };
+  mergeHtml(longFormHtml);
+  mergeHtml(uploadsHtml);
+  if (out.length > 0) channelVideosCache.set(cacheKey, { videos: out, at: Date.now() });
   return out;
 }
 
 async function discoverYouTubeChannel(
   showName: string,
   episodes: Episode[],
-  fetchImpl: typeof fetch
+  fetchImpl: typeof fetch,
+  preferZh: boolean
 ): Promise<string | null> {
   const query = showName.split(" · ")[0].replace(/中文精读|精读|文稿/g, "").trim();
   if (!query) return null;
-  const html = await fetchTextSafe(
-    `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAg%253D%253D`,
-    fetchImpl,
-    7000
-  );
-  if (!html) return null;
-
+  const hl = preferZh ? "zh-CN" : "en";
+  const acceptLang = preferZh ? "zh-CN,zh;q=0.9" : "en-US,en;q=0.9";
   const channelIds: string[] = [];
   const seen = new Set<string>();
   const re = /"channelRenderer"\s*:\s*\{\s*"channelId"\s*:\s*"(UC[0-9A-Za-z_-]{22})"/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html)) !== null && channelIds.length < 3) {
-    if (!seen.has(m[1])) {
-      seen.add(m[1]);
-      channelIds.push(m[1]);
+
+  for (let attempt = 0; attempt < 2 && channelIds.length === 0; attempt++) {
+    const html = await fetchTextSafe(
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIQAg%253D%253D&hl=${hl}`,
+      fetchImpl,
+      7000,
+      acceptLang
+    );
+    if (!html) continue;
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null && channelIds.length < 3) {
+      if (!seen.has(m[1])) {
+        seen.add(m[1]);
+        channelIds.push(m[1]);
+      }
     }
   }
   if (channelIds.length === 0) return null;
@@ -422,6 +461,7 @@ export async function enrichPodcastEpisodesWithYouTubeVideos(
   const fetchImpl = options?.fetchImpl ?? proxyFetch;
   const builtin = resolveBuiltinYouTubeChannel(showName, options?.sourceUrl);
   if (builtin === null) return 0;
+  const preferZh = preferChineseLocale(showName, episodes);
 
   const run = async (): Promise<number> => {
     let channelId = builtin;
@@ -431,14 +471,14 @@ export async function enrichPodcastEpisodesWithYouTubeVideos(
       if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
         channelId = cached.channelId ?? undefined;
       } else {
-        const discovered = await discoverYouTubeChannel(showName, episodes, fetchImpl);
+        const discovered = await discoverYouTubeChannel(showName, episodes, fetchImpl, preferZh);
         discoveredChannelCache.set(cacheKey, { channelId: discovered, at: Date.now() });
         channelId = discovered ?? undefined;
       }
     }
     if (!channelId) return 0;
 
-    const videos = await fetchChannelVideos(channelId, fetchImpl);
+    const videos = await fetchChannelVideos(channelId, fetchImpl, preferZh);
     if (videos.length === 0) return 0;
 
     const used = new Set<string>();
@@ -481,7 +521,7 @@ export async function enrichPodcastEpisodesWithYouTubeVideos(
   try {
     return await Promise.race([
       run(),
-      new Promise<number>((resolve) => setTimeout(() => resolve(0), options?.timeoutMs ?? 9000)),
+      new Promise<number>((resolve) => setTimeout(() => resolve(0), options?.timeoutMs ?? 12000)),
     ]);
   } catch {
     return 0;

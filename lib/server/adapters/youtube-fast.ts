@@ -229,9 +229,33 @@ function parseLengthTextToSec(text?: string): number | undefined {
     .trim()
     .split(":")
     .map((p) => Number.parseInt(p, 10));
+  if (parts.length < 2 || parts.length > 3) return undefined;
   if (parts.some((n) => !Number.isFinite(n))) return undefined;
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return undefined;
+}
+
+function findClockTextInNode(node: unknown): number | undefined {
+  if (typeof node === "string") {
+    const trimmed = node.trim();
+    if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(trimmed)) {
+      return parseLengthTextToSec(trimmed);
+    }
+    return undefined;
+  }
+  if (!node || typeof node !== "object") return undefined;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findClockTextInNode(item);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }
+  for (const val of Object.values(node as Record<string, unknown>)) {
+    const hit = findClockTextInNode(val);
+    if (hit !== undefined) return hit;
+  }
   return undefined;
 }
 
@@ -276,6 +300,25 @@ export function extractVideosFromYtInitialData(html: string): AtomFeedVideoEntry
   const out: AtomFeedVideoEntry[] = [];
   const seen = new Set<string>();
 
+  const pushEntry = (
+    videoId: string,
+    title: string,
+    durationSec?: number
+  ) => {
+    if (!videoId || videoId.length !== 11 || !title || seen.has(videoId)) return;
+    seen.add(videoId);
+    out.push({
+      videoId,
+      title,
+      dateLabel: "近期",
+      thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      durationSec:
+        typeof durationSec === "number" && Number.isFinite(durationSec) && durationSec > 0
+          ? durationSec
+          : undefined,
+    });
+  };
+
   const walk = (node: unknown) => {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
@@ -283,28 +326,49 @@ export function extractVideosFromYtInitialData(html: string): AtomFeedVideoEntry
       return;
     }
     const obj = node as Record<string, unknown>;
+
     const pvr = obj.playlistVideoRenderer as Record<string, unknown> | undefined;
-    if (pvr && typeof pvr.videoId === "string" && !seen.has(pvr.videoId)) {
-      const titleRuns = (pvr.title as { runs?: Array<{ text?: string }>; simpleText?: string } | undefined);
+    if (pvr && typeof pvr.videoId === "string") {
+      const titleRuns = pvr.title as
+        | { runs?: Array<{ text?: string }>; simpleText?: string }
+        | undefined;
       const title =
         titleRuns?.runs?.map((r) => r.text ?? "").join("").trim() ||
         titleRuns?.simpleText?.trim() ||
         "";
       const lengthSec =
         Number.parseInt(String(pvr.lengthSeconds ?? ""), 10) ||
-        parseLengthTextToSec(
-          (pvr.lengthText as { simpleText?: string } | undefined)?.simpleText
-        );
-      if (title) {
-        seen.add(pvr.videoId);
-        out.push({
-          videoId: pvr.videoId,
-          title,
-          dateLabel: "近期",
-          thumbnail: `https://i.ytimg.com/vi/${pvr.videoId}/hqdefault.jpg`,
-          durationSec: Number.isFinite(lengthSec) && (lengthSec ?? 0) > 0 ? lengthSec : undefined,
-        });
-      }
+        findClockTextInNode(pvr.lengthText);
+      pushEntry(pvr.videoId, title, lengthSec);
+      return;
+    }
+
+    const lvm = obj.lockupViewModel as Record<string, unknown> | undefined;
+    if (lvm && typeof lvm.contentId === "string" && lvm.contentId.length === 11) {
+      const metadata = lvm.metadata as
+        | {
+            lockupMetadataViewModel?: {
+              title?: { content?: string };
+            };
+          }
+        | undefined;
+      const title = metadata?.lockupMetadataViewModel?.title?.content?.trim() ?? "";
+      const lengthSec = findClockTextInNode(lvm.contentImage);
+      pushEntry(lvm.contentId, title, lengthSec);
+      return;
+    }
+
+    const vr = obj.videoRenderer as Record<string, unknown> | undefined;
+    if (vr && typeof vr.videoId === "string") {
+      const titleRuns = vr.title as
+        | { runs?: Array<{ text?: string }>; simpleText?: string }
+        | undefined;
+      const title =
+        titleRuns?.runs?.map((r) => r.text ?? "").join("").trim() ||
+        titleRuns?.simpleText?.trim() ||
+        "";
+      const lengthSec = findClockTextInNode(vr.lengthText);
+      pushEntry(vr.videoId, title, lengthSec);
       return;
     }
 

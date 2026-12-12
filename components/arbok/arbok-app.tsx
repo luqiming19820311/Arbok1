@@ -711,6 +711,106 @@ export function ArbokApp({
     }
   }, [videoStreamUrl]);
 
+  async function handleMatchEpisodeVideo(
+    epId: string,
+    options?: { manual?: boolean }
+  ) {
+    if (!isBrowserBackendEnabled()) return;
+    const ep = episodes.find((item) => item.id === epId);
+    if (
+      !ep ||
+      isDemoPlaceholder(ep) ||
+      (ep.platform !== "podcast" && ep.platform !== "xiaoyuzhou")
+    ) {
+      return;
+    }
+    const lookupKey = ep.subId ?? ep.id;
+    if (!options?.manual && matchedPodcastVideoKeysRef.current.has(lookupKey)) {
+      return;
+    }
+    matchedPodcastVideoKeysRef.current.add(lookupKey);
+    setMatchingVideoEpId(epId);
+
+    try {
+      const res = await fetch(
+        `/api/episodes/${encodeURIComponent(epId)}/match-video`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force: Boolean(options?.manual) }),
+        }
+      );
+      if (!res.ok) {
+        matchedPodcastVideoKeysRef.current.delete(lookupKey);
+        if (options?.manual) {
+          toaster.error("匹配配套视频失败，请检查网络或代理设置后重试");
+        }
+        return;
+      }
+      const data = (await res.json()) as {
+        matchedCount?: number;
+        episode?: Episode;
+        updatedEpisodes?: Episode[];
+      };
+      const updates =
+        data.updatedEpisodes ?? (data.episode?.videoUrl ? [data.episode] : []);
+      if (updates.length === 0) {
+        if (options?.manual) {
+          toaster.info("暂未在 YouTube 找到该单集的 16:9 配套视频");
+        }
+        return;
+      }
+      const byId = new Map(updates.map((u) => [u.id, u]));
+      const matchedCurrent = byId.get(epId);
+      if (matchedCurrent && latestEpisodeRef.current.id === epId) {
+        const livePos = getLivePlaybackPosition();
+        if (livePos > 0) {
+          armPendingSeek(livePos);
+        }
+      }
+      setEpisodes((prev) =>
+        prev.map((item) => {
+          const next = byId.get(item.id);
+          if (!next) return item;
+          return {
+            ...item,
+            videoUrl: next.videoUrl ?? item.videoUrl,
+            mediaType: next.mediaType ?? item.mediaType,
+            coverUrl: next.coverUrl ?? item.coverUrl,
+            durationSec: next.durationSec || item.durationSec,
+          };
+        })
+      );
+      if (options?.manual) {
+        if (matchedCurrent?.videoUrl) {
+          toaster.success(
+            updates.length > 1
+              ? `已匹配到配套视频（同频道共更新 ${updates.length} 集）`
+              : "已匹配到该单集的配套视频"
+          );
+        } else {
+          toaster.info(
+            `已为同频道匹配 ${updates.length} 集视频，当前单集暂无 16:9 视频版`
+          );
+        }
+      }
+      if (
+        matchedCurrent?.videoUrl &&
+        latestEpisodeRef.current.id === epId &&
+        latestEpisodeRef.current.transcript.length === 0
+      ) {
+        void handleFetchOfficialSubtitles(epId, false);
+      }
+    } catch {
+      matchedPodcastVideoKeysRef.current.delete(lookupKey);
+      if (options?.manual) {
+        toaster.error("匹配配套视频请求异常，请稍后重试");
+      }
+    } finally {
+      setMatchingVideoEpId((prev) => (prev === epId ? null : prev));
+    }
+  }
+
   useEffect(() => {
     if (!hydrated || !isBrowserBackendEnabled() || viewMode !== "player") return;
     if (
@@ -721,70 +821,16 @@ export function ArbokApp({
     ) {
       return;
     }
-    const lookupKey = currentEpisode.subId ?? currentEpisode.id;
-    if (matchedPodcastVideoKeysRef.current.has(lookupKey)) return;
-    matchedPodcastVideoKeysRef.current.add(lookupKey);
-
     let cancelled = false;
     const epId = currentEpisode.id;
-    setMatchingVideoEpId(epId);
-
-    void fetch(`/api/episodes/${encodeURIComponent(epId)}/match-video`, {
-      method: "POST",
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            matchedCount?: number;
-            episode?: Episode;
-            updatedEpisodes?: Episode[];
-          } | null
-        ) => {
-          if (cancelled || !data) return;
-          const updates = data.updatedEpisodes ?? (data.episode?.videoUrl ? [data.episode] : []);
-          if (updates.length === 0) return;
-          const byId = new Map(updates.map((u) => [u.id, u]));
-          const matchedCurrent = byId.get(epId);
-          if (matchedCurrent && latestEpisodeRef.current.id === epId) {
-            const livePos = getLivePlaybackPosition();
-            if (livePos > 0) {
-              armPendingSeek(livePos);
-            }
-          }
-          setEpisodes((prev) =>
-            prev.map((item) => {
-              const next = byId.get(item.id);
-              if (!next) return item;
-              return {
-                ...item,
-                videoUrl: next.videoUrl ?? item.videoUrl,
-                mediaType: next.mediaType ?? item.mediaType,
-                coverUrl: next.coverUrl ?? item.coverUrl,
-                durationSec: next.durationSec || item.durationSec,
-              };
-            })
-          );
-          if (
-            matchedCurrent?.videoUrl &&
-            latestEpisodeRef.current.id === epId &&
-            latestEpisodeRef.current.transcript.length === 0
-          ) {
-            void handleFetchOfficialSubtitles(epId, false);
-          }
-        }
-      )
-      .catch(() => {
-        // Non-blocking best-effort video discovery.
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setMatchingVideoEpId((prev) => (prev === epId ? null : prev));
-        }
-      });
-
+    const timer = window.setTimeout(() => {
+      if (!cancelled) {
+        void handleMatchEpisodeVideo(epId, { manual: false });
+      }
+    }, 0);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -5429,6 +5475,9 @@ export function ArbokApp({
               isDemoPlaceholder={currentIsDemoPlaceholder}
               fetchingSubtitles={fetchingSubtitlesEpId === currentEpisode.id}
               matchingVideo={matchingVideoEpId === currentEpisode.id}
+              onMatchVideo={() =>
+                void handleMatchEpisodeVideo(currentEpisode.id, { manual: true })
+              }
               mediaError={mediaError}
               volume={volume}
               videoStreamUrl={videoStreamUrl}

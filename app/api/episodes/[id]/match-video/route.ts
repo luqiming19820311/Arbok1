@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { enrichPodcastEpisodesWithYouTubeVideos } from "@/lib/server/adapters/podcast-video";
+import {
+  clearPodcastVideoCaches,
+  enrichPodcastEpisodesWithYouTubeVideos,
+} from "@/lib/server/adapters/podcast-video";
 import {
   getEpisodeById,
   listEpisodes,
@@ -8,11 +11,15 @@ import {
 } from "@/lib/server/db";
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await context.params;
+    const body = (await request.json().catch(() => ({}))) as { force?: boolean };
+    if (body?.force) {
+      clearPodcastVideoCaches();
+    }
     const ep = getEpisodeById(id);
     if (!ep) {
       return NextResponse.json({ error: "未找到该单集" }, { status: 404 });
