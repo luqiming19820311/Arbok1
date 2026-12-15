@@ -13,6 +13,7 @@ import {
 import { CopyIcon, DownloadIcon, XIcon } from "lucide-react";
 import {
   buildSubtitlesExport,
+  buildSubtitlesMarkdown,
   type SubtitleExportFormat,
 } from "@/lib/arbok/subtitle-export";
 import type { TranscriptSegment } from "./types";
@@ -37,8 +38,13 @@ export function ExportSubtitlesDialog({
   const [format, setFormat] = useState<SubtitleExportFormat>("txt");
 
   const exportedText = useMemo(
-    () => buildSubtitlesExport(transcript, format),
-    [transcript, format]
+    () => buildSubtitlesExport(transcript, format, title),
+    [transcript, format, title]
+  );
+
+  const markdownText = useMemo(
+    () => buildSubtitlesMarkdown(transcript, title),
+    [transcript, title]
   );
 
   const validCount = useMemo(
@@ -110,6 +116,18 @@ export function ExportSubtitlesDialog({
             >
               SRT 字幕 (.srt)
             </button>
+            <button
+              type="button"
+              aria-pressed={format === "md"}
+              onClick={() => setFormat("md")}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                format === "md"
+                  ? "bg-[var(--arbok-surface)] text-[var(--ui-foreground)] shadow-sm"
+                  : "text-[var(--ui-muted-foreground)] hover:text-[var(--ui-foreground)]"
+              }`}
+            >
+              原字幕文本 (.md)
+            </button>
           </div>
 
           <pre
@@ -122,10 +140,16 @@ export function ExportSubtitlesDialog({
 
         <div className="flex justify-end gap-2 border-t border-[var(--ui-border)] px-5 py-3">
           <DialogClose>关闭预览</DialogClose>
-          <Button onClick={() => onDownload(exportedText, format)}>
+          <Button onClick={() => onDownload(markdownText, "md")}>
             <DownloadIcon className="size-3.5" aria-hidden="true" />
-            保存 .{format} 文件
+            保存 .md 文件
           </Button>
+          {format !== "md" && (
+            <Button onClick={() => onDownload(exportedText, format)}>
+              <DownloadIcon className="size-3.5" aria-hidden="true" />
+              保存 .{format} 文件
+            </Button>
+          )}
           <Button
             data-variant="solid"
             onClick={() => onCopy(exportedText, format)}

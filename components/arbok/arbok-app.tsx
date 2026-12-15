@@ -6226,7 +6226,10 @@ export function ArbokApp({
         }}
         onDownload={(text, format) => {
           const blob = new Blob([text], {
-            type: "text/plain;charset=utf-8",
+            type:
+              format === "md"
+                ? "text/markdown;charset=utf-8"
+                : "text/plain;charset=utf-8",
           });
           const url = URL.createObjectURL(blob);
           const a = document.createElement("a");

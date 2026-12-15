@@ -5,6 +5,7 @@ import { INITIAL_EPISODES } from "./mock-data";
 import type { TranscriptSegment } from "./types";
 import {
   buildSubtitleExportFilename,
+  buildSubtitlesMarkdown,
   buildSubtitlesSrt,
   buildSubtitlesText,
   formatSrtTimestamp,
@@ -104,6 +105,28 @@ describe("Feature 13: Export Subtitles", () => {
     expect(buildSubtitleExportFilename("   ", "srt")).toBe(
       "subtitles-subtitles.srt"
     );
+    expect(buildSubtitleExportFilename("My Episode", "md")).toBe(
+      "My Episode-subtitles.md"
+    );
+  });
+
+  test("buildSubtitlesMarkdown prepends episode title heading and keeps bilingual blocks", () => {
+    const segments: TranscriptSegment[] = [
+      {
+        id: 1,
+        start: 0,
+        end: 10,
+        orig: "Hello world.",
+        zh: "你好世界。",
+      },
+    ];
+    expect(buildSubtitlesMarkdown(segments, "Demo Show")).toBe(
+      "# Demo Show\n\n[00:00] Hello world.\n你好世界。\n"
+    );
+    expect(buildSubtitlesMarkdown(segments, "   ")).toBe(
+      "[00:00] Hello world.\n你好世界。\n"
+    );
+    expect(buildSubtitlesMarkdown([], "Demo Show")).toBe("");
   });
 
   test("PlayerMoreMenu places 导出字幕 between 复制 Markdown and AI 划分章节, and dialog exports full bilingual subtitles", () => {
@@ -166,6 +189,34 @@ describe("Feature 13: Export Subtitles", () => {
     expect(preview.textContent).toContain(firstSeg.zh!);
     expect(preview.textContent).toContain("\n\n");
 
+    // Default view shows all 3 format tabs & both 保存 .md 文件 + 保存 .txt 文件
+    const formatGroup = within(dialog).getByRole("group", {
+      name: "导出字幕格式",
+    });
+    expect(
+      within(formatGroup).getByRole("button", { name: "原字幕文本 (.txt)" })
+    ).toBeTruthy();
+    expect(
+      within(formatGroup).getByRole("button", { name: "SRT 字幕 (.srt)" })
+    ).toBeTruthy();
+    expect(
+      within(formatGroup).getByRole("button", { name: "原字幕文本 (.md)" })
+    ).toBeTruthy();
+
+    const mdSaveBtn = within(dialog).getByRole("button", {
+      name: "保存 .md 文件",
+    });
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭预览" });
+    expect(
+      closeBtn.compareDocumentPosition(mdSaveBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    // Direct 保存 .md 文件 download from default .txt tab
+    fireEvent.click(mdSaveBtn);
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+
     // Switch to SRT format
     fireEvent.click(
       within(dialog).getByRole("button", { name: "SRT 字幕 (.srt)" })
@@ -174,6 +225,23 @@ describe("Feature 13: Export Subtitles", () => {
     expect(preview.textContent).toContain(firstSeg.orig);
     expect(preview.textContent).toContain(firstSeg.zh!);
 
+    // Switch to .md format -> shows # title heading and single 保存 .md 文件 button
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "原字幕文本 (.md)" })
+    );
+    expect(preview.textContent).toBe(
+      buildSubtitlesMarkdown(
+        INITIAL_EPISODES[0].transcript,
+        INITIAL_EPISODES[0].title
+      )
+    );
+    expect(
+      within(dialog).getAllByRole("button", { name: "保存 .md 文件" })
+    ).toHaveLength(1);
+    expect(
+      within(dialog).queryByRole("button", { name: "保存 .txt 文件" })
+    ).toBeNull();
+
     // Switch back to .txt and download
     fireEvent.click(
       within(dialog).getByRole("button", { name: "原字幕文本 (.txt)" })
@@ -181,16 +249,22 @@ describe("Feature 13: Export Subtitles", () => {
     fireEvent.click(
       within(dialog).getByRole("button", { name: "保存 .txt 文件" })
     );
-    expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
-    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(2);
     expect(revokeObjectUrlMock).toHaveBeenCalledWith("blob:subtitles-test");
 
-    // Copy full text
+    // Switch to .md and copy full Markdown subtitle text
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "原字幕文本 (.md)" })
+    );
     fireEvent.click(
       within(dialog).getByRole("button", { name: "一键复制全部字幕" })
     );
     expect(writeTextMock).toHaveBeenCalledWith(
-      buildSubtitlesText(INITIAL_EPISODES[0].transcript)
+      buildSubtitlesMarkdown(
+        INITIAL_EPISODES[0].transcript,
+        INITIAL_EPISODES[0].title
+      )
     );
   });
 

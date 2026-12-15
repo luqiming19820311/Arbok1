@@ -13,6 +13,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.0-beta.16",
+    date: "2026-12-15",
+    items: [
+      {
+        kind: "improve",
+        text: "优化「导出字幕」弹窗：新增「原字幕文本 (.md)」格式预览标签，并在底部操作栏新增「保存 .md 文件」快捷下载按钮，支持一键保存为 Markdown 字幕文件",
+      },
+    ],
+  },
+  {
     version: "0.3.0-beta.15",
     date: "2026-12-15",
     items: [

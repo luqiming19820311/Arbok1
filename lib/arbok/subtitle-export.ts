@@ -1,7 +1,7 @@
 import { formatTime } from "@/components/arbok/mock-data";
 import type { TranscriptSegment } from "@/components/arbok/types";
 
-export type SubtitleExportFormat = "txt" | "srt";
+export type SubtitleExportFormat = "txt" | "srt" | "md";
 
 function getSegmentLines(seg: TranscriptSegment): string[] {
   const orig = (seg.orig ?? "").trim();
@@ -77,13 +77,28 @@ export function buildSubtitlesSrt(transcript: TranscriptSegment[]): string {
   return blocks.length > 0 ? `${blocks.join("\n\n")}\n` : "";
 }
 
+export function buildSubtitlesMarkdown(
+  transcript: TranscriptSegment[],
+  title?: string
+): string {
+  const body = buildSubtitlesText(transcript);
+  if (!body) return "";
+  const heading = title?.trim();
+  return heading ? `# ${heading}\n\n${body}` : body;
+}
+
 export function buildSubtitlesExport(
   transcript: TranscriptSegment[],
-  format: SubtitleExportFormat
+  format: SubtitleExportFormat,
+  title?: string
 ): string {
-  return format === "srt"
-    ? buildSubtitlesSrt(transcript)
-    : buildSubtitlesText(transcript);
+  if (format === "srt") {
+    return buildSubtitlesSrt(transcript);
+  }
+  if (format === "md") {
+    return buildSubtitlesMarkdown(transcript, title);
+  }
+  return buildSubtitlesText(transcript);
 }
 
 export function buildSubtitleExportFilename(
