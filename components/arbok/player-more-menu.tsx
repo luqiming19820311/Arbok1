@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  CaptionsIcon,
   CheckIcon,
   CopyIcon,
   DownloadIcon,
@@ -26,6 +27,7 @@ interface PlayerMoreMenuProps {
   onToggleRead: () => void;
   onOpenExport: () => void;
   onCopyMarkdown: () => void;
+  onOpenExportSubtitles: () => void;
   onGenerateChapters: () => void;
   onUnsubscribe: () => void;
   onOpenExternal: () => void;
@@ -42,6 +44,7 @@ export function PlayerMoreMenu({
   onToggleRead,
   onOpenExport,
   onCopyMarkdown,
+  onOpenExportSubtitles,
   onGenerateChapters,
   onUnsubscribe,
   onOpenExternal,
@@ -154,6 +157,16 @@ export function PlayerMoreMenu({
           >
             <CopyIcon className="size-3.5 shrink-0 text-[var(--ui-muted-foreground)]" aria-hidden="true" />
             <span className="flex-1">复制 Markdown</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => runAndClose(onOpenExportSubtitles)}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--ui-foreground)] transition-colors hover:bg-[var(--ui-muted)]"
+          >
+            <CaptionsIcon className="size-3.5 shrink-0 text-[var(--ui-muted-foreground)]" aria-hidden="true" />
+            <span className="flex-1">导出字幕</span>
           </button>
 
           {canGenerateChapters && (

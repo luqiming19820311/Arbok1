@@ -246,6 +246,7 @@ interface ImmersivePlayerProps {
   generatingChapters?: boolean;
   onGenerateChapters?: (epId: string) => Promise<void>;
   onCopyMarkdown?: () => void;
+  onOpenExportSubtitles?: () => void;
   onToggleRead?: (epId: string) => void;
   onUnsubscribeChannel?: (subId: string) => void;
   onSubtitleZhFontSizeChange?: (val: number) => void;
@@ -416,6 +417,7 @@ export function ImmersivePlayer({
   generatingChapters = false,
   onGenerateChapters,
   onCopyMarkdown,
+  onOpenExportSubtitles,
   onToggleRead,
   onUnsubscribeChannel,
   onSubtitleZhFontSizeChange,
@@ -1972,6 +1974,7 @@ export function ImmersivePlayer({
                     onToggleRead={() => onToggleRead?.(episode.id)}
                     onOpenExport={onOpenExport}
                     onCopyMarkdown={() => onCopyMarkdown?.()}
+                    onOpenExportSubtitles={() => onOpenExportSubtitles?.()}
                     onGenerateChapters={() => {
                       if (onGenerateChapters) {
                         void onGenerateChapters(episode.id);

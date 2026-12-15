@@ -82,12 +82,14 @@ import {
   needsChineseTranslation,
   resolveShowDisplayName,
 } from "@/lib/arbok/zh-helpers";
+import { buildSubtitleExportFilename } from "@/lib/arbok/subtitle-export";
 import { AddSourceDialog } from "./add-source-dialog";
 import { initArbokAgentBridge } from "./agent-bridge";
 import { ArbokLogo } from "./arbok-icons";
 import { ChangelogModal } from "./changelog-modal";
 import { ChannelHeaderPanel } from "./channel-header-panel";
 import { ExportMarkdownDialog } from "./export-markdown-dialog";
+import { ExportSubtitlesDialog } from "./export-subtitles-dialog";
 import { FavoritesView } from "./favorites-view";
 import { HomeFeed } from "./home-feed";
 import { ImmersivePlayer } from "./immersive-player";
@@ -377,6 +379,7 @@ export function ArbokApp({
   const settingsAutoPipRef = useRef(false);
   const [settingsTab, setSettingsTab] = useState("general");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportSubtitlesOpen, setExportSubtitlesOpen] = useState(false);
   const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(() => {
@@ -1281,6 +1284,7 @@ export function ArbokApp({
         if (
           addDialogOpen ||
           exportDialogOpen ||
+          exportSubtitlesOpen ||
           shortcutsDialogOpen ||
           manageSubsOpen
         ) {
@@ -1298,6 +1302,7 @@ export function ArbokApp({
         viewMode === "settings" &&
         !addDialogOpen &&
         !exportDialogOpen &&
+        !exportSubtitlesOpen &&
         !shortcutsDialogOpen &&
         !manageSubsOpen &&
         !target?.closest(
@@ -1314,6 +1319,7 @@ export function ArbokApp({
           addDialogOpen ||
           settingsDialogOpen ||
           exportDialogOpen ||
+          exportSubtitlesOpen ||
           shortcutsDialogOpen
         ) {
           return;
@@ -1361,6 +1367,7 @@ export function ArbokApp({
         addDialogOpen ||
         settingsDialogOpen ||
         exportDialogOpen ||
+        exportSubtitlesOpen ||
         shortcutsDialogOpen
       ) {
         return;
@@ -5657,6 +5664,17 @@ export function ArbokApp({
               generatingChapters={generatingChaptersEpId === currentEpisode.id}
               onGenerateChapters={handleGenerateChapters}
               onCopyMarkdown={handleCopyEpisodeMarkdown}
+              onOpenExportSubtitles={() => {
+                if (
+                  !currentEpisode.transcript.some((s) =>
+                    Boolean(s.orig?.trim() || s.zh?.trim())
+                  )
+                ) {
+                  toaster.info("当前单集暂无可导出的字幕，请先获取或转写字幕");
+                  return;
+                }
+                setExportSubtitlesOpen(true);
+              }}
               onToggleRead={handleToggleRead}
               onUnsubscribeChannel={(subId) => void handleUnsubscribeMany([subId])}
               onSubtitleZhFontSizeChange={(subtitleZhFontSize) =>
@@ -6193,6 +6211,33 @@ export function ArbokApp({
           a.click();
           URL.revokeObjectURL(url);
           toaster.success("已开始下载 .md 笔记文件");
+        }}
+      />
+
+      <ExportSubtitlesDialog
+        open={exportSubtitlesOpen}
+        onOpenChange={setExportSubtitlesOpen}
+        title={currentEpisode.title}
+        transcript={currentEpisode.transcript}
+        onCopy={(text) => {
+          navigator.clipboard?.writeText(text).catch(() => {});
+          toaster.success("已复制全部字幕到剪贴板");
+          setExportSubtitlesOpen(false);
+        }}
+        onDownload={(text, format) => {
+          const blob = new Blob([text], {
+            type: "text/plain;charset=utf-8",
+          });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = buildSubtitleExportFilename(
+            currentEpisode.title,
+            format
+          );
+          a.click();
+          URL.revokeObjectURL(url);
+          toaster.success(`已开始下载 .${format} 字幕文件`);
         }}
       />
 

@@ -13,6 +13,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.0-beta.15",
+    date: "2026-12-15",
+    items: [
+      {
+        kind: "new",
+        text: "播放页「更多操作」菜单新增「导出字幕」，支持将识别出的完整原文与中文双语字幕按原字幕格式带时间戳逐条导出（含 .txt 原格式文本与 .srt 字幕文件），并支持预览、下载或一键复制",
+      },
+    ],
+  },
+  {
     version: "0.3.0-beta.14",
     date: "2026-12-12",
     items: [
