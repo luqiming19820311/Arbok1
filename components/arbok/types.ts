@@ -259,6 +259,9 @@ export interface AppSettings {
   subtitleOverlayX: number;
   subtitleOverlayY: number;
   subscriptionFolders?: SubscriptionFolder[];
+  sidebarPinnedIds?: string[];
+  sidebarMutedIds?: string[];
+  sidebarManualOrder?: Record<string, string[]>;
   uiLanguage?: UiLanguage;
   showYoutubeSubscribeButton?: boolean;
   showRecommendations?: boolean;

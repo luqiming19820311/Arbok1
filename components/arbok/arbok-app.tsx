@@ -3,6 +3,10 @@
 import { Button } from "@ui-sdk/react/button";
 import { Input, InputClear, InputGroup } from "@ui-sdk/react/input";
 import {
+  MenuContextTrigger,
+  createMenuController,
+} from "@ui-sdk/react/menu";
+import {
   ScrollArea,
   ScrollAreaContent,
   ScrollAreaScrollbar,
@@ -25,6 +29,7 @@ import {
 } from "@ui-sdk/react/toast";
 import {
   ArrowUpDownIcon,
+  BellOffIcon,
   BookmarkIcon,
   CheckCheckIcon,
   ChevronDownIcon,
@@ -41,6 +46,7 @@ import {
   RefreshCwIcon,
   SearchIcon,
   SettingsIcon,
+  StarIcon,
   SunIcon,
   UploadIcon,
   XIcon,
@@ -83,6 +89,14 @@ import {
   resolveShowDisplayName,
 } from "@/lib/arbok/zh-helpers";
 import { buildSubtitleExportFilename } from "@/lib/arbok/subtitle-export";
+import {
+  PINNED_BUCKET,
+  UNCATEGORIZED_BUCKET,
+  folderBucketKey,
+  moveIdStep,
+  orderSubscriptionsByManualKeys,
+  updateManualOrderAfterMove,
+} from "@/lib/arbok/sidebar-order";
 import { AddSourceDialog } from "./add-source-dialog";
 import { initArbokAgentBridge } from "./agent-bridge";
 import { ArbokLogo } from "./arbok-icons";
@@ -97,6 +111,14 @@ import { ManageSubscriptionsDialog } from "./manage-subscriptions-dialog";
 import { MiniPlayer } from "./mini-player";
 import { OfflineQueueView } from "./offline-queue-view";
 import { ShortcutsDialog } from "./shortcuts-dialog";
+import {
+  SidebarActionDialog,
+  type SidebarActionDialogState,
+} from "./sidebar-action-dialog";
+import {
+  SidebarContextMenu,
+  type SidebarContextMenuPayload,
+} from "./sidebar-context-menu";
 import { WhatsNewCard } from "./whats-new-card";
 import {
   INITIAL_EPISODES,
@@ -373,6 +395,11 @@ export function ArbokApp({
   const [collapsedFolders, setCollapsedFolders] = useState<
     Record<string, boolean>
   >({});
+  const [sidebarContextMenu] = useState(() =>
+    createMenuController<SidebarContextMenuPayload>()
+  );
+  const [sidebarActionModal, setSidebarActionModal] =
+    useState<SidebarActionDialogState | null>(null);
   const settingsDialogOpen = viewMode === "settings";
   const preSettingsViewRef = useRef<"list" | "player">("list");
   const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -3924,7 +3951,12 @@ export function ArbokApp({
     const nextFolders = (settings.subscriptionFolders ?? []).filter(
       (f) => f.id !== folderId
     );
-    persistSettingsPatch({ subscriptionFolders: nextFolders });
+    const nextManualOrder = { ...(settings.sidebarManualOrder ?? {}) };
+    delete nextManualOrder[folderBucketKey(folderId)];
+    persistSettingsPatch({
+      subscriptionFolders: nextFolders,
+      sidebarManualOrder: nextManualOrder,
+    });
     setSubscriptions((prev) =>
       prev.map((s) => (s.folderId === folderId ? { ...s, folderId: null } : s))
     );
@@ -3940,13 +3972,44 @@ export function ArbokApp({
 
   async function handleMoveSubscriptionsToFolder(
     subIds: string[],
-    folderId: string | null
+    folderId: string | null,
+    folderNameHint?: string
   ) {
     if (subIds.length === 0) return;
+    if (subIds.length === 1) {
+      const existingSub = subscriptions.find((s) => s.id === subIds[0]);
+      if ((existingSub?.folderId ?? null) === (folderId ?? null)) {
+        const sameName =
+          folderNameHint ??
+          (folderId
+            ? (settings.subscriptionFolders ?? []).find((f) => f.id === folderId)
+                ?.name
+            : undefined);
+        toaster.info(
+          sameName ? `该频道已在「${sameName}」分组中` : "该频道已在未分类中"
+        );
+        return;
+      }
+    }
+
     const idSet = new Set(subIds);
     setSubscriptions((prev) =>
       prev.map((s) => (idSet.has(s.id) ? { ...s, folderId } : s))
     );
+    if (folderId) {
+      setCollapsedFolders((prev) =>
+        prev[folderId] ? { ...prev, [folderId]: false } : prev
+      );
+    }
+    const targetBucketKey = folderId
+      ? folderBucketKey(folderId)
+      : UNCATEGORIZED_BUCKET;
+    const nextManualOrder = updateManualOrderAfterMove(
+      settings.sidebarManualOrder,
+      { subIds, targetBucketKey }
+    );
+    persistSettingsPatch({ sidebarManualOrder: nextManualOrder });
+
     if (isBrowserBackendEnabled()) {
       const res = await fetch("/api/subscriptions", {
         method: "PATCH",
@@ -3961,8 +4024,11 @@ export function ArbokApp({
       }
     }
     const targetName =
-      folderId &&
-      (settings.subscriptionFolders ?? []).find((f) => f.id === folderId)?.name;
+      folderNameHint ??
+      (folderId
+        ? (settings.subscriptionFolders ?? []).find((f) => f.id === folderId)
+            ?.name
+        : undefined);
     toaster.success(
       `已将 ${subIds.length} 个频道移至「${targetName || "未分类"}」`
     );
@@ -3974,7 +4040,12 @@ export function ArbokApp({
     setSubscriptions((prev) =>
       prev.map((s) =>
         s.id === subId
-          ? { ...s, name: trimmed, shortLabel: trimmed.slice(0, 3) }
+          ? {
+              ...s,
+              name: trimmed,
+              shortLabel: trimmed.slice(0, 3),
+              userRenamed: true,
+            }
           : s
       )
     );
@@ -4001,6 +4072,25 @@ export function ArbokApp({
     if (idSet.has(activeNav)) {
       setActiveNav("inbox");
     }
+    const nextPinned = (settings.sidebarPinnedIds ?? []).filter(
+      (id) => !idSet.has(id)
+    );
+    const nextMuted = (settings.sidebarMutedIds ?? []).filter(
+      (id) => !idSet.has(id)
+    );
+    const nextManualOrder: Record<string, string[]> = {};
+    for (const [key, list] of Object.entries(
+      settings.sidebarManualOrder ?? {}
+    )) {
+      if (!Array.isArray(list)) continue;
+      const filtered = list.filter((id) => !idSet.has(id));
+      if (filtered.length > 0) nextManualOrder[key] = filtered;
+    }
+    persistSettingsPatch({
+      sidebarPinnedIds: nextPinned,
+      sidebarMutedIds: nextMuted,
+      sidebarManualOrder: nextManualOrder,
+    });
     if (isBrowserBackendEnabled()) {
       const res = await fetch("/api/subscriptions", {
         method: "DELETE",
@@ -4015,6 +4105,140 @@ export function ArbokApp({
       }
     }
     toaster.info(`已取消订阅 ${subIds.length} 个频道`);
+  }
+
+  function handleTogglePinSubscription(subId: string) {
+    const current = settings.sidebarPinnedIds ?? [];
+    const exists = current.includes(subId);
+    const next = exists
+      ? current.filter((id) => id !== subId)
+      : [...current, subId];
+    persistSettingsPatch({ sidebarPinnedIds: next });
+    const sub = displaySubscriptions.find((s) => s.id === subId);
+    toaster.success(
+      exists
+        ? `已取消置顶「${sub?.name ?? "频道"}」`
+        : `已将「${sub?.name ?? "频道"}」星标置顶到顶部`
+    );
+  }
+
+  function handleToggleMuteSubscription(subId: string) {
+    const current = settings.sidebarMutedIds ?? [];
+    const exists = current.includes(subId);
+    const next = exists
+      ? current.filter((id) => id !== subId)
+      : [...current, subId];
+    persistSettingsPatch({ sidebarMutedIds: next });
+    const sub = displaySubscriptions.find((s) => s.id === subId);
+    toaster.info(
+      exists
+        ? `已恢复「${sub?.name ?? "频道"}」未读计数`
+        : `已静默「${sub?.name ?? "频道"}」`
+    );
+  }
+
+  function markSubIdsAllRead(subIds: string[], scopeLabel: string) {
+    const subSet = new Set(subIds);
+    const unreadIds = episodes
+      .filter((ep) => ep.subId && subSet.has(ep.subId) && !isEpisodeRead(ep))
+      .map((ep) => ep.id);
+    if (unreadIds.length === 0) {
+      toaster.info(`${scopeLabel}已全部为已读`);
+      return;
+    }
+    const idSet = new Set(unreadIds);
+    setEpisodes((prev) =>
+      prev.map((ep) => (idSet.has(ep.id) ? { ...ep, isRead: true } : ep))
+    );
+    if (isBrowserBackendEnabled()) {
+      void fetch("/api/episodes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: unreadIds, isRead: true }),
+      }).catch(() => {});
+    }
+    toaster.success(`已将${scopeLabel}的 ${unreadIds.length} 期单集标为已读`);
+  }
+
+  function handleMarkChannelAllRead(subId: string) {
+    const sub = displaySubscriptions.find((s) => s.id === subId);
+    markSubIdsAllRead([subId], `「${sub?.name ?? "该频道"}」`);
+  }
+
+  function handleMarkFolderAllRead(folderId: string) {
+    const folder = (settings.subscriptionFolders ?? []).find(
+      (f) => f.id === folderId
+    );
+    const subIds = subscriptions
+      .filter((s) => s.folderId === folderId)
+      .map((s) => s.id);
+    markSubIdsAllRead(subIds, `分组「${folder?.name ?? ""}」`);
+  }
+
+  function handleReorderSubscription(
+    bucketKey: string,
+    siblingIds: string[],
+    subId: string,
+    direction: "up" | "down"
+  ) {
+    if (bucketKey === PINNED_BUCKET) {
+      const currentPinned = settings.sidebarPinnedIds ?? [];
+      const baseIds = currentPinned.length > 0 ? currentPinned : siblingIds;
+      persistSettingsPatch({
+        sidebarPinnedIds: moveIdStep(baseIds, subId, direction),
+      });
+      return;
+    }
+    const nextBucketIds = moveIdStep(siblingIds, subId, direction);
+    persistSettingsPatch({
+      sidebarManualOrder: {
+        ...(settings.sidebarManualOrder ?? {}),
+        [bucketKey]: nextBucketIds,
+      },
+    });
+  }
+
+  function handleReorderFolder(folderId: string, direction: "up" | "down") {
+    const folders = settings.subscriptionFolders ?? [];
+    const orderedIds = moveIdStep(
+      folders.map((f) => f.id),
+      folderId,
+      direction
+    );
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    const nextFolders = orderedIds
+      .map((id) => byId.get(id))
+      .filter((f): f is SubscriptionFolder => Boolean(f));
+    persistSettingsPatch({ subscriptionFolders: nextFolders });
+  }
+
+  function handleToggleAllFolders(collapseAll: boolean) {
+    const next: Record<string, boolean> = {};
+    for (const f of settings.subscriptionFolders ?? []) {
+      next[f.id] = collapseAll;
+    }
+    setCollapsedFolders(next);
+  }
+
+  async function handleCreateFolderAndMove(subId: string, name: string) {
+    const created = handleCreateFolder(name);
+    if (!created) return;
+    await handleMoveSubscriptionsToFolder([subId], created.id, created.name);
+  }
+
+  async function handleConfirmSidebarAction(
+    modalState: SidebarActionDialogState,
+    value: string
+  ) {
+    if (modalState.mode === "rename-sub") {
+      await handleRenameSubscription(modalState.subId, value);
+      return;
+    }
+    if (modalState.mode === "rename-folder") {
+      handleRenameFolder(modalState.folderId, value);
+      return;
+    }
+    await handleCreateFolderAndMove(modalState.subId, value);
   }
 
   async function handleRefreshEnv() {
@@ -5205,13 +5429,33 @@ export function ArbokApp({
                   {(() => {
                     const folders = settings.subscriptionFolders ?? [];
                     const validFolderIds = new Set(folders.map((f) => f.id));
+                    const pinnedIds = settings.sidebarPinnedIds ?? [];
+                    const mutedIdSet = new Set(settings.sidebarMutedIds ?? []);
+                    const manualOrderMap = settings.sidebarManualOrder ?? {};
+                    const subById = new Map(
+                      displaySubscriptions.map((s) => [s.id, s])
+                    );
+                    const pinnedSubs = pinnedIds
+                      .map((id) => subById.get(id))
+                      .filter((s): s is Subscription => Boolean(s));
+                    const pinnedIdSet = new Set(pinnedSubs.map((s) => s.id));
+                    const pinnedSubIds = pinnedSubs.map((s) => s.id);
+                    const nonPinnedSubs = displaySubscriptions.filter(
+                      (s) => !pinnedIdSet.has(s.id)
+                    );
 
-                    const renderSubItem = (sub: Subscription) => {
+                    const renderSubItem = (
+                      sub: Subscription,
+                      bucketKey: string,
+                      siblingIds: string[],
+                      isPinnedItem = false
+                    ) => {
                       const meta = getPlatformMeta(sub.platform);
                       const count = episodes.filter(
                         (e) => e.subId === sub.id
                       ).length;
                       const active = viewMode === "list" && activeNav === sub.id;
+                      const isMuted = mutedIdSet.has(sub.id);
                       const isSubPlaying = Boolean(
                         currentEpisode &&
                           currentEpisode.subId === sub.id &&
@@ -5232,122 +5476,196 @@ export function ArbokApp({
                               ? "小宇宙播客"
                               : "Apple 播客";
                       return (
-                        <Button
+                        <MenuContextTrigger
                           key={sub.id}
-                          aria-label={`订阅：${sub.name}`}
-                          data-active={active ? "true" : "false"}
-                          className="arbok-sub-row flex items-center justify-between gap-2.5"
-                          onClick={() => {
-                            navigateToListView(sub.id);
+                          controller={sidebarContextMenu}
+                          payload={{
+                            kind: "subscription",
+                            subId: sub.id,
+                            bucketKey,
+                            siblingIds,
+                            fromPinned: isPinnedItem,
                           }}
+                          className="block w-full"
                         >
-                          <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                            <span
-                              className="relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg text-[10px] font-bold text-white shadow-xs"
-                              style={{ background: sub.gradient }}
-                              aria-hidden="true"
-                            >
-                              {subCover ? (
-                                /* eslint-disable-next-line @next/next/no-img-element */
-                                <img
-                                  src={subCover}
-                                  alt=""
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                sub.shortLabel
-                              )}
+                          <Button
+                            aria-label={`订阅：${sub.name}`}
+                            data-active={active ? "true" : "false"}
+                            data-muted={isMuted ? "true" : undefined}
+                            data-pinned={isPinnedItem ? "true" : undefined}
+                            className="arbok-sub-row flex items-center justify-between gap-2.5"
+                            onClick={() => {
+                              navigateToListView(sub.id);
+                            }}
+                          >
+                            <span className="flex min-w-0 flex-1 items-center gap-2.5">
                               <span
-                                className="absolute right-0.5 bottom-0.5 size-2 rounded-full ring-1 ring-black/40"
-                                style={{ background: meta.dot }}
-                              />
-                            </span>
-                            <span className="flex min-w-0 flex-1 flex-col">
-                              <span className="truncate text-[13px] font-medium leading-tight text-[var(--ui-foreground)]">
-                                {sub.name}
-                              </span>
-                              <span className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ui-muted-foreground)]">
-                                {platformSubLabel}
-                              </span>
-                            </span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-2">
-                            {isSubPlaying && (
-                              <span
-                                data-testid="sub-playing-dots"
-                                aria-label="正在播放"
-                                title="正在播放"
-                                className="arbok-playing-dots"
+                                className="relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg text-[10px] font-bold text-white shadow-xs"
+                                style={{ background: sub.gradient }}
+                                aria-hidden="true"
                               >
-                                <span aria-hidden="true" />
-                                <span aria-hidden="true" />
-                                <span aria-hidden="true" />
+                                {subCover ? (
+                                  /* eslint-disable-next-line @next/next/no-img-element */
+                                  <img
+                                    src={subCover}
+                                    alt=""
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  sub.shortLabel
+                                )}
+                                <span
+                                  className="absolute right-0.5 bottom-0.5 size-2 rounded-full ring-1 ring-black/40"
+                                  style={{ background: meta.dot }}
+                                />
                               </span>
-                            )}
-                            <span className="tabular-nums text-xs text-[var(--ui-muted-foreground)]">
-                              {count > 99 ? "99+" : count}
+                              <span className="flex min-w-0 flex-1 flex-col">
+                                <span className="truncate text-[13px] font-medium leading-tight text-[var(--ui-foreground)]">
+                                  {sub.name}
+                                </span>
+                                <span className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ui-muted-foreground)]">
+                                  {platformSubLabel}
+                                </span>
+                              </span>
                             </span>
-                          </span>
-                        </Button>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {isSubPlaying && (
+                                <span
+                                  data-testid="sub-playing-dots"
+                                  aria-label="正在播放"
+                                  title="正在播放"
+                                  className="arbok-playing-dots"
+                                >
+                                  <span aria-hidden="true" />
+                                  <span aria-hidden="true" />
+                                  <span aria-hidden="true" />
+                                </span>
+                              )}
+                              {isPinnedItem && (
+                                <StarIcon
+                                  data-testid={`sub-pinned-icon-${sub.id}`}
+                                  className="size-3 shrink-0 fill-current text-[var(--arbok-settings-icon-active)]"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              {isMuted ? (
+                                <span
+                                  data-testid={`sub-muted-icon-${sub.id}`}
+                                  title="已静默（不计未读）"
+                                  className="inline-flex items-center text-[var(--ui-muted-foreground)] opacity-75"
+                                >
+                                  <BellOffIcon
+                                    className="size-3"
+                                    aria-hidden="true"
+                                  />
+                                </span>
+                              ) : (
+                                <span className="tabular-nums text-xs text-[var(--ui-muted-foreground)]">
+                                  {count > 99 ? "99+" : count}
+                                </span>
+                              )}
+                            </span>
+                          </Button>
+                        </MenuContextTrigger>
                       );
                     };
 
+                    const pinnedSection =
+                      pinnedSubs.length > 0 ? (
+                        <div
+                          data-testid="sidebar-pinned-section"
+                          className="mb-1 flex flex-col border-b border-[var(--ui-border)]/60 pb-1"
+                        >
+                          {pinnedSubs.map((sub) =>
+                            renderSubItem(sub, PINNED_BUCKET, pinnedSubIds, true)
+                          )}
+                        </div>
+                      ) : null;
+
                     if (folders.length === 0) {
-                      return displaySubscriptions.map(renderSubItem);
+                      const flatSubs = orderSubscriptionsByManualKeys(
+                        nonPinnedSubs,
+                        manualOrderMap[UNCATEGORIZED_BUCKET]
+                      );
+                      const flatIds = flatSubs.map((s) => s.id);
+                      return (
+                        <>
+                          {pinnedSection}
+                          {flatSubs.map((sub) =>
+                            renderSubItem(sub, UNCATEGORIZED_BUCKET, flatIds)
+                          )}
+                        </>
+                      );
                     }
 
-                    const uncategorizedSubs = displaySubscriptions.filter(
-                      (s) => !s.folderId || !validFolderIds.has(s.folderId)
+                    const uncategorizedSubs = orderSubscriptionsByManualKeys(
+                      nonPinnedSubs.filter(
+                        (s) => !s.folderId || !validFolderIds.has(s.folderId)
+                      ),
+                      manualOrderMap[UNCATEGORIZED_BUCKET]
                     );
+                    const uncatIds = uncategorizedSubs.map((s) => s.id);
 
                     return (
                       <div className="flex flex-col gap-1">
+                        {pinnedSection}
                         {folders.map((folder) => {
-                          const folderSubs = displaySubscriptions.filter(
-                            (s) => s.folderId === folder.id
+                          const bucketKey = folderBucketKey(folder.id);
+                          const folderSubs = orderSubscriptionsByManualKeys(
+                            nonPinnedSubs.filter((s) => s.folderId === folder.id),
+                            manualOrderMap[bucketKey]
                           );
+                          const folderSubIds = folderSubs.map((s) => s.id);
                           const isCollapsed = Boolean(collapsedFolders[folder.id]);
                           return (
                             <div key={folder.id} className="flex flex-col">
-                              <Button
-                                aria-label={`${isCollapsed ? "展开" : "收起"}分类 ${folder.name}`}
-                                className="arbok-nav-button h-7 justify-between px-1.5 text-xs font-medium"
-                                onClick={() =>
-                                  setCollapsedFolders((prev) => ({
-                                    ...prev,
-                                    [folder.id]: !prev[folder.id],
-                                  }))
-                                }
+                              <MenuContextTrigger
+                                controller={sidebarContextMenu}
+                                payload={{ kind: "folder", folderId: folder.id }}
+                                className="block w-full"
                               >
-                                <span className="flex min-w-0 items-center gap-1.5">
-                                  {isCollapsed ? (
-                                    <ChevronRightIcon
-                                      className="size-3 shrink-0 opacity-70"
+                                <Button
+                                  aria-label={`${isCollapsed ? "展开" : "收起"}分类 ${folder.name}`}
+                                  className="arbok-nav-button h-7 justify-between px-1.5 text-xs font-medium"
+                                  onClick={() =>
+                                    setCollapsedFolders((prev) => ({
+                                      ...prev,
+                                      [folder.id]: !prev[folder.id],
+                                    }))
+                                  }
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    {isCollapsed ? (
+                                      <ChevronRightIcon
+                                        className="size-3 shrink-0 opacity-70"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <ChevronDownIcon
+                                        className="size-3 shrink-0 opacity-70"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <FolderIcon
+                                      className="size-3.5 shrink-0 text-[var(--arbok-settings-icon-active)]"
                                       aria-hidden="true"
                                     />
-                                  ) : (
-                                    <ChevronDownIcon
-                                      className="size-3 shrink-0 opacity-70"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                  <FolderIcon
-                                    className="size-3.5 shrink-0 text-[var(--arbok-settings-icon-active)]"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="truncate text-[12px] font-semibold text-[var(--ui-foreground)]">
-                                    {folder.name}
+                                    <span className="truncate text-[12px] font-semibold text-[var(--ui-foreground)]">
+                                      {folder.name}
+                                    </span>
                                   </span>
-                                </span>
-                                <span className="tabular-nums text-[11px] text-[var(--ui-muted-foreground)]">
-                                  {folderSubs.length}
-                                </span>
-                              </Button>
+                                  <span className="tabular-nums text-[11px] text-[var(--ui-muted-foreground)]">
+                                    {folderSubs.length}
+                                  </span>
+                                </Button>
+                              </MenuContextTrigger>
                               {!isCollapsed && (
                                 <div className="ml-2 flex flex-col border-l border-[var(--ui-border)] pl-1.5">
                                   {folderSubs.length > 0 ? (
-                                    folderSubs.map(renderSubItem)
+                                    folderSubs.map((sub) =>
+                                      renderSubItem(sub, bucketKey, folderSubIds)
+                                    )
                                   ) : (
                                     <div className="px-2 py-1.5 text-[11px] text-[var(--ui-muted-foreground)]">
                                       暂无频道
@@ -5364,7 +5682,9 @@ export function ArbokApp({
                             <div className="px-2 py-1 text-[11px] font-medium text-[var(--ui-muted-foreground)]">
                               未分类 ({uncategorizedSubs.length})
                             </div>
-                            {uncategorizedSubs.map(renderSubItem)}
+                            {uncategorizedSubs.map((sub) =>
+                              renderSubItem(sub, UNCATEGORIZED_BUCKET, uncatIds)
+                            )}
                           </div>
                         )}
                       </div>
@@ -6281,6 +6601,69 @@ export function ArbokApp({
             : `https://github.com/${(settings.otaRepo || "luqiming19820311/Arbok1").trim()}`
         }
         onClose={() => setChangelogOpen(false)}
+      />
+
+      <SidebarContextMenu
+        controller={sidebarContextMenu}
+        subscriptions={displaySubscriptions}
+        folders={settings.subscriptionFolders ?? []}
+        pinnedIds={settings.sidebarPinnedIds ?? []}
+        mutedIds={settings.sidebarMutedIds ?? []}
+        collapsedFolders={collapsedFolders}
+        onTogglePinSubscription={handleTogglePinSubscription}
+        onRefreshChannel={(subId) => void handleRefreshChannel(subId)}
+        onMarkChannelAllRead={handleMarkChannelAllRead}
+        onRequestRenameSubscription={(sub) =>
+          setSidebarActionModal({
+            mode: "rename-sub",
+            subId: sub.id,
+            currentName: sub.name,
+          })
+        }
+        onReorderSubscription={handleReorderSubscription}
+        onMoveSubscriptionToFolder={(subId, folderId) =>
+          void handleMoveSubscriptionsToFolder([subId], folderId)
+        }
+        onRequestNewFolderAndMove={(sub) =>
+          setSidebarActionModal({
+            mode: "new-folder-move",
+            subId: sub.id,
+            subName: sub.name,
+          })
+        }
+        onOpenManageSubscriptions={() => setManageSubsOpen(true)}
+        onToggleMuteSubscription={handleToggleMuteSubscription}
+        onOpenExternalUrl={(url) => {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }}
+        onCopySourceUrl={(url) => {
+          navigator.clipboard?.writeText(url).catch(() => {});
+          toaster.success("已复制源链接");
+        }}
+        onUnsubscribe={(subId) => void handleUnsubscribeMany([subId])}
+        onToggleFolderCollapsed={(folderId) =>
+          setCollapsedFolders((prev) => ({
+            ...prev,
+            [folderId]: !prev[folderId],
+          }))
+        }
+        onMarkFolderAllRead={handleMarkFolderAllRead}
+        onRequestRenameFolder={(folder) =>
+          setSidebarActionModal({
+            mode: "rename-folder",
+            folderId: folder.id,
+            currentName: folder.name,
+          })
+        }
+        onReorderFolder={handleReorderFolder}
+        onToggleAllFolders={handleToggleAllFolders}
+        onDeleteFolder={handleDeleteFolder}
+      />
+
+      <SidebarActionDialog
+        state={sidebarActionModal}
+        onClose={() => setSidebarActionModal(null)}
+        onConfirm={handleConfirmSidebarAction}
       />
 
       <ToastRegion toaster={toaster} data-agent-hidden>
