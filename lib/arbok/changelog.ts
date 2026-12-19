@@ -13,6 +13,20 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.2",
+    date: "2026-12-19",
+    items: [
+      {
+        kind: "improve",
+        text: "macOS 打包后对应用及内置 Mach-O 引擎/动态库（ffmpeg、yt-dlp、whisper-cli、llama-mtmd-cli 等）自动执行 ad-hoc 重签与签名校验，修复未公证安装包因资源注入导致签名失效的问题",
+      },
+      {
+        kind: "improve",
+        text: "README 与 GitHub Release 发布说明自动附带 macOS 首次安装提示（xattr 解除隔离命令）",
+      },
+    ],
+  },
+  {
     version: "0.3.1",
     date: "2026-12-19",
     items: [

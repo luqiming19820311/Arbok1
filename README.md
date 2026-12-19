@@ -10,6 +10,16 @@
 - **AI 导读、AI 问答与时间轴笔记**：支持本机 CLI AI（Claude Code / Codex / Antigravity）及主流 API 模型，支持单句时间轴笔记与 Markdown 导出。
 - **GitHub Releases 双通道 OTA 自动升级**：内置 SemVer 版本比对，支持 **正式版（Stable）** 与 **测试版（Beta / Pre-release）** 双通道自动检查、后台静默下载与重启替换安装。
 
+## 桌面端首次安装（macOS）
+
+下载 Release 中的 `Arbok-*-arm64.dmg` 并将 `Arbok.app` 拖入「应用程序」。
+
+由于当前安装包采用 ad-hoc 签名、尚未进行 Apple 公证，通过微信或浏览器下载后首次打开可能会提示 **“已损坏，无法打开”** 或 **“无法验证开发者”**。在终端执行一次以下命令即可正常打开：
+
+```bash
+sudo xattr -cr /Applications/Arbok.app
+```
+
 ## 本地开发运行
 
 ```bash
