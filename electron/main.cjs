@@ -9,7 +9,12 @@ const path = require("node:path");
 const {
   downloadFileWithFallback,
   fetchJsonWithFallback,
+  fetchTextWithFallback,
 } = require("./updater-net.cjs");
+const {
+  buildReleaseFromManifest,
+  formatGithubHttpError,
+} = require("./updater-manifest.cjs");
 
 let autoUpdater = null;
 try {
@@ -536,32 +541,68 @@ async function checkForAppUpdates(options = {}) {
   });
 
   try {
-    const endpoint =
-      channel === "beta"
-        ? `https://api.github.com/repos/${repo}/releases?per_page=15`
-        : `https://api.github.com/repos/${repo}/releases/latest`;
-    const res = await fetchJsonWithFallback(endpoint, {
+    const netOpts = {
       proxyMode: updaterState.proxyMode,
       proxyUrl: updaterState.proxyUrl,
       userAgent: `Arbok/${app.getVersion()}`,
       electronNetFetch: (...args) => electronNet.fetch(...args),
-    });
+    };
 
-    if (res.status === 404) {
-      return emitUpdateState({
-        status: "up-to-date",
-        channel,
-        isPrerelease: false,
-        latestVersion: app.getVersion(),
-        message: `已经是最新版本（V${app.getVersion()}）`,
-      });
-    }
-    if (!res.ok) {
-      throw new Error(`检查更新失败（GitHub 返回 ${res.status}）`);
+    let data = null;
+    if (channel === "stable") {
+      try {
+        const manifestBase = `https://github.com/${repo}/releases/latest/download`;
+        const [latestJsonRes, macYamlRes] = await Promise.all([
+          fetchJsonWithFallback(`${manifestBase}/latest.json`, {
+            ...netOpts,
+            accept: "application/json",
+          }),
+          fetchTextWithFallback(`${manifestBase}/latest-mac.yml`, {
+            ...netOpts,
+            accept: "text/yaml, text/plain, */*",
+          }).catch(() => ({ ok: false, text: null })),
+        ]);
+        if (latestJsonRes.ok && latestJsonRes.data) {
+          data = buildReleaseFromManifest({
+            repo,
+            manifest: latestJsonRes.data,
+            macYaml: macYamlRes.ok ? macYamlRes.text : null,
+          });
+        }
+      } catch {
+        // Fall back to GitHub REST API when static release manifests are unavailable.
+      }
     }
 
-    const raw = res.data;
-    const data = Array.isArray(raw) ? pickHighestSemverRelease(raw) : raw;
+    if (!data) {
+      const endpoint =
+        channel === "beta"
+          ? `https://api.github.com/repos/${repo}/releases?per_page=15`
+          : `https://api.github.com/repos/${repo}/releases/latest`;
+      const res = await fetchJsonWithFallback(endpoint, netOpts);
+
+      if (res.status === 404) {
+        return emitUpdateState({
+          status: "up-to-date",
+          channel,
+          isPrerelease: false,
+          latestVersion: app.getVersion(),
+          message: `已经是最新版本（V${app.getVersion()}）`,
+        });
+      }
+      if (!res.ok) {
+        throw new Error(
+          formatGithubHttpError({
+            status: res.status,
+            resetEpochSec: res.resetEpochSec,
+            body: res.body,
+          })
+        );
+      }
+
+      const raw = res.data;
+      data = Array.isArray(raw) ? pickHighestSemverRelease(raw) : raw;
+    }
     if (!data || !data.tag_name) {
       return emitUpdateState({
         status: "up-to-date",

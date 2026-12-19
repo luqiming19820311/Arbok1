@@ -13,6 +13,20 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.1",
+    date: "2026-12-19",
+    items: [
+      {
+        kind: "fix",
+        text: "正式版 OTA 检查更新优先读取不消耗 API 配额的 GitHub Releases 静态清单（latest.json / latest-mac.yml），彻底避免代理共享 IP 触发 GitHub 403 限流导致升级失败",
+      },
+      {
+        kind: "improve",
+        text: "遇到 GitHub 403 限流时自动回退直连或其他代理候选，优化限流重置时间提示并去除重复的「检查更新失败：」错误前缀",
+      },
+    ],
+  },
+  {
     version: "0.3.0",
     date: "2026-12-19",
     items: [

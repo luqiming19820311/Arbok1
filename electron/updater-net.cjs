@@ -85,10 +85,45 @@ function hasSystemCurl() {
   return fs.existsSync("/usr/bin/curl");
 }
 
-function runCurlJson(url, { proxy, userAgent, timeoutSec = 25 } = {}) {
+function parseCurlResponseWithHeaders(rawOutput) {
+  const marker = "\n__ARBOK_HTTP_STATUS__:";
+  const markerIdx = rawOutput.lastIndexOf(marker);
+  if (markerIdx === -1) {
+    throw new Error("无法解析 GitHub 响应状态码");
+  }
+  const content = rawOutput.slice(0, markerIdx);
+  const status =
+    Number.parseInt(rawOutput.slice(markerIdx + marker.length).trim(), 10) ||
+    0;
+
+  let body = content;
+  let resetEpochSec = null;
+  let remaining = content;
+
+  while (/^HTTP\/\d(?:\.\d)?\s+\d{3}/i.test(remaining)) {
+    const sepMatch = remaining.match(/\r?\n\r?\n/);
+    if (!sepMatch || sepMatch.index === undefined) break;
+    const headerBlock = remaining.slice(0, sepMatch.index);
+    const next = remaining.slice(sepMatch.index + sepMatch[0].length);
+    const resetMatch = headerBlock.match(/^x-ratelimit-reset\s*:\s*(\d+)/im);
+    if (resetMatch) {
+      resetEpochSec = Number.parseInt(resetMatch[1], 10) || null;
+    }
+    remaining = next;
+    body = next;
+  }
+
+  return { status, body, resetEpochSec };
+}
+
+function runCurlRequest(
+  url,
+  { proxy, userAgent, accept = "*/*", timeoutSec = 25 } = {}
+) {
   return new Promise((resolve, reject) => {
     const args = [
       "-sS",
+      "-i",
       "-L",
       "--http1.1",
       "--connect-timeout",
@@ -96,7 +131,7 @@ function runCurlJson(url, { proxy, userAgent, timeoutSec = 25 } = {}) {
       "--max-time",
       String(timeoutSec),
       "-H",
-      "Accept: application/vnd.github+json",
+      `Accept: ${accept}`,
       "-A",
       userAgent || "Arbok",
       "-w",
@@ -112,36 +147,44 @@ function runCurlJson(url, { proxy, userAgent, timeoutSec = 25 } = {}) {
     execFile(
       "/usr/bin/curl",
       args,
-      { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: (timeoutSec + 5) * 1000 },
+      {
+        encoding: "utf8",
+        maxBuffer: 8 * 1024 * 1024,
+        timeout: (timeoutSec + 5) * 1000,
+      },
       (err, stdout, stderr) => {
         if (err) {
           const detail = (stderr || err.message || "curl failed").trim();
           reject(new Error(detail));
           return;
         }
-        const marker = "\n__ARBOK_HTTP_STATUS__:";
-        const idx = stdout.lastIndexOf(marker);
-        if (idx === -1) {
-          reject(new Error("无法解析 GitHub API 响应状态码"));
-          return;
+        try {
+          resolve(parseCurlResponseWithHeaders(stdout));
+        } catch (parseErr) {
+          reject(parseErr);
         }
-        const body = stdout.slice(0, idx);
-        const status = Number.parseInt(stdout.slice(idx + marker.length).trim(), 10) || 0;
-        resolve({ status, body });
       }
     );
   });
 }
 
-async function fetchJsonWithFallback(
+function runCurlJson(url, opts = {}) {
+  return runCurlRequest(url, {
+    ...opts,
+    accept: opts.accept || "application/vnd.github+json",
+  });
+}
+
+async function fetchTextWithFallback(
   url,
   {
     proxyMode = "system",
     proxyUrl = "",
     userAgent = "Arbok",
+    accept = "*/*",
     electronNetFetch = null,
     useCurl = hasSystemCurl(),
-    curlRunner = runCurlJson,
+    curlRunner = runCurlRequest,
     systemProxy = undefined,
   } = {}
 ) {
@@ -151,19 +194,30 @@ async function fetchJsonWithFallback(
     systemProxy: systemProxy !== undefined ? systemProxy : detectMacSystemProxy(),
   });
   let lastError = null;
+  let last403 = null;
 
   if (useCurl) {
     for (const proxy of candidates) {
       try {
-        const res = await curlRunner(url, { proxy, userAgent });
+        const res = await curlRunner(url, { proxy, userAgent, accept });
         if (res.status === 404) {
-          return { status: 404, ok: false, data: null };
+          return { status: 404, ok: false, text: null };
         }
         if (res.status >= 200 && res.status < 300) {
-          return { status: res.status, ok: true, data: JSON.parse(res.body) };
+          return { status: res.status, ok: true, text: res.body };
+        }
+        if (res.status === 403) {
+          last403 = {
+            status: 403,
+            ok: false,
+            text: null,
+            body: res.body || "",
+            resetEpochSec: res.resetEpochSec ?? null,
+          };
+          continue;
         }
         if (res.status >= 400 && res.status < 500) {
-          return { status: res.status, ok: false, data: null };
+          return { status: res.status, ok: false, text: null, body: res.body || "" };
         }
         lastError = new Error(`GitHub 返回 HTTP ${res.status}`);
       } catch (err) {
@@ -176,23 +230,54 @@ async function fetchJsonWithFallback(
     try {
       const res = await electronNetFetch(url, {
         headers: {
-          Accept: "application/vnd.github+json",
+          Accept: accept,
           "User-Agent": userAgent,
         },
       });
       if (res.status === 404) {
-        return { status: 404, ok: false, data: null };
+        return { status: 404, ok: false, text: null };
       }
       if (!res.ok) {
-        return { status: res.status, ok: false, data: null };
+        const resetHeader = res.headers?.get?.("x-ratelimit-reset");
+        const body = await res.text().catch(() => "");
+        return {
+          status: res.status,
+          ok: false,
+          text: null,
+          body,
+          resetEpochSec: resetHeader ? Number.parseInt(resetHeader, 10) || null : null,
+        };
       }
-      return { status: res.status, ok: true, data: await res.json() };
+      return { status: res.status, ok: true, text: await res.text() };
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
     }
   }
 
+  if (last403) return last403;
   throw lastError || new Error("连接 GitHub 更新服务器失败，请检查网络或代理设置");
+}
+
+async function fetchJsonWithFallback(url, opts = {}) {
+  const res = await fetchTextWithFallback(url, {
+    ...opts,
+    accept: opts.accept || "application/vnd.github+json",
+    curlRunner: opts.curlRunner || runCurlJson,
+  });
+  if (!res.ok) {
+    return {
+      status: res.status,
+      ok: false,
+      data: null,
+      body: res.body || "",
+      resetEpochSec: res.resetEpochSec ?? null,
+    };
+  }
+  return {
+    status: res.status,
+    ok: true,
+    data: JSON.parse(res.text || "null"),
+  };
 }
 
 function runCurlDownload(
@@ -397,4 +482,6 @@ module.exports = {
   detectMacSystemProxy,
   downloadFileWithFallback,
   fetchJsonWithFallback,
+  fetchTextWithFallback,
+  parseCurlResponseWithHeaders,
 };
