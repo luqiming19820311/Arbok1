@@ -13,6 +13,40 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.0",
+    date: "2026-12-19",
+    items: [
+      {
+        kind: "new",
+        text: "侧边栏订阅频道与分组文件夹新增鼠标右键菜单，支持一键移入/移出分组、新建分组、星标置顶、同组排序、重命名、立即刷新、全部标为已读、静默与管理分组",
+      },
+      {
+        kind: "new",
+        text: "新增播客视频自动关联与「音频 / 视频」双态切换（含纯音频播客「匹配视频」手动重试），支持小宇宙 / RSS 播客无缝匹配对应 YouTube 16:9 视频版",
+      },
+      {
+        kind: "new",
+        text: "播放页「更多操作」新增「导出字幕」，支持完整双语时间戳字幕预览、复制及导出为 .txt / .srt / .md 文件",
+      },
+      {
+        kind: "new",
+        text: "AI 模型升级为「各功能模型分配」（全局默认及问答、笔记、AI 导读、AI 章节、字幕翻译 5 项独立配置），并新增更新日志与升级自动弹窗",
+      },
+      {
+        kind: "new",
+        text: "新增分段章节进度条、视频画中画悬停控制、左侧订阅栏播放动态三点指示器、右侧面板快捷工具栏及侧边栏自由拖拽缩放",
+      },
+      {
+        kind: "improve",
+        text: "YouTube 频道改用 InnerTube + UULF RSS 极速解析（首次解析提速至 ~1–2s），优化 B站 / 播客并发刷新、SQLite 查询性能、本地 Qwen3 强制对齐与统一字幕字号（70%–200%，支持 ⌘= / ⌘-）",
+      },
+      {
+        kind: "fix",
+        text: "修复本地离线 ASR（Qwen3-ASR）在 macOS 15 上的 SIGABRT 崩溃、YouTube 新版 lockupViewModel 播放列表漏解析、双视频并发发声及自动配音误选非原声音轨等问题",
+      },
+    ],
+  },
+  {
     version: "0.3.0-beta.17",
     date: "2026-12-18",
     items: [
