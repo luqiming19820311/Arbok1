@@ -16,7 +16,8 @@ import {
   parseXiaoyuzhouUrl,
 } from "./podcast";
 import { enrichPodcastEpisodesWithYouTubeVideos } from "./podcast-video";
-import { parseYouTubeUrl, resolveYouTubeStreamAndSubtitles } from "./youtube";
+import { parseYouTubeUrl } from "./youtube";
+import { fetchYouTubeCaptions } from "./youtube-official";
 
 export interface IngestResult {
   kind: "subscription" | "episode";
@@ -241,28 +242,20 @@ export async function fetchOfficialSubtitlesForEpisode(
   }
 
   if (ep.platform === "youtube") {
-    const resolved = await resolveYouTubeStreamAndSubtitles(ep.pageUrl, {
+    const resolved = await fetchYouTubeCaptions(ep.pageUrl, {
+      manual: options?.force,
       fetchSubtitles: options?.force || ep.transcript.length === 0,
       fetchImpl: options?.fetchImpl,
     });
-    updateEpisodeFields(ep.id, {
-      audioUrl: resolved.audioUrl,
-      videoUrl: resolved.videoUrl,
-      streamExpiresAt: resolved.streamExpiresAt,
-      durationSec: resolved.durationSec || ep.durationSec,
-      description: resolved.description,
-    });
-    const transcript =
-      resolved.transcript.length > 0
-        ? replaceEpisodeTranscript(ep.id, resolved.transcript)
-        : ep.transcript;
+    if (resolved.needLogin) return resolved;
+    if (resolved.description) updateEpisodeFields(ep.id, { description: resolved.description });
+    const transcript = resolved.transcript.length
+      ? replaceEpisodeTranscript(ep.id, resolved.transcript)
+      : options?.force ? [] : ep.transcript;
     return {
       transcript,
       description: resolved.description ?? ep.description,
-      notice:
-        resolved.transcript.length === 0
-          ? "该 YouTube 视频暂未提供可拉取的官方字幕，可使用 ASR 语音转写。"
-          : undefined,
+      notice: transcript.length ? undefined : "该 YouTube 视频暂无可用的官方字幕，可使用 ASR 语音转写。",
     };
   } else if (ep.platform === "bilibili") {
     const resolved = await resolveBilibiliStream(ep.pageUrl, {
@@ -310,7 +303,7 @@ export async function fetchOfficialSubtitlesForEpisode(
     }
     if (ep.videoUrl && /youtube\.com|youtu\.be/i.test(ep.videoUrl)) {
       try {
-        const resolved = await resolveYouTubeStreamAndSubtitles(ep.videoUrl, {
+        const resolved = await fetchYouTubeCaptions(ep.videoUrl, {
           fetchSubtitles: true,
           fetchImpl: options?.fetchImpl,
         });

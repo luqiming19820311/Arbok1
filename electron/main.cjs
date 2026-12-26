@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { app, BrowserWindow, dialog, ipcMain, Menu, net: electronNet, screen, shell, utilityProcess } = require("electron");
+const { youtubeMenu, handleSubtitleRequest } = require("./youtube-subtitles.cjs");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -166,6 +167,7 @@ async function startEmbeddedServer() {
       serviceName: "Arbok Embedded Server",
     });
     serverProcess = child;
+    child.on("message", (message) => handleSubtitleRequest(child, dialog, message));
 
     child.stderr?.on("data", (chunk) => {
       stderrLog = (stderrLog + chunk.toString("utf8")).slice(-4000);
@@ -250,6 +252,7 @@ function setupAppMenu() {
         { role: "selectAll" },
       ],
     },
+    youtubeMenu(dialog),
     {
       label: "视图",
       submenu: [

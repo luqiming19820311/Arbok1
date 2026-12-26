@@ -13,6 +13,20 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.3-beta.1",
+    date: "2026-12-26",
+    items: [
+      {
+        kind: "fix",
+        text: "YouTube 官方字幕现在可独立拉取。播放地址解析失败时仍会尝试字幕轨道，遇到登录限制会明确提示原因。",
+      },
+      {
+        kind: "improve",
+        text: "需要验证时，可从顶部 YouTube 菜单启用单次授权，再点击「拉取官方字幕」并选择已登录的浏览器。后台同步不会发起授权。",
+      },
+    ],
+  },
+  {
     version: "0.3.2",
     date: "2026-12-19",
     items: [

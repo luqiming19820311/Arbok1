@@ -2,50 +2,13 @@ import crypto from "node:crypto";
 import type {
   Episode,
   Subscription,
-  TranscriptSegment,
 } from "@/components/arbok/types";
-import { parseSrtOrVtt } from "../asr";
+export { fetchYouTubeVideoMetaFast } from "./youtube-player";
 import { proxyFetch } from "../proxy";
 import { detectLanguageFromText, formatRelativeDate } from "./podcast";
 
-const YT_WEB_UA =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-const YT_CLIENTS = [
-  {
-    name: "ANDROID",
-    version: "20.10.38",
-    clientNameId: "3",
-    userAgent:
-      "com.google.android.youtube/20.10.38 (Linux; U; Android 14; en_US; Pixel 8) gzip",
-    context: {
-      client: {
-        clientName: "ANDROID",
-        clientVersion: "20.10.38",
-        androidSdkVersion: 34,
-        hl: "en",
-        gl: "US",
-      },
-    },
-  },
-  {
-    name: "IOS",
-    version: "20.10.3",
-    clientNameId: "5",
-    userAgent:
-      "com.google.ios.youtube/20.10.3 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X; en_US)",
-    context: {
-      client: {
-        clientName: "IOS",
-        clientVersion: "20.10.3",
-        deviceMake: "Apple",
-        deviceModel: "iPhone16,2",
-        hl: "en",
-        gl: "US",
-      },
-    },
-  },
-];
+import { extractYouTubeVideoIdFromUrl, readPageObject, YT_WEB_UA } from "./youtube-page";
+export { extractYouTubeVideoIdFromUrl } from "./youtube-page";
 
 interface CachedChannelMeta {
   channelId: string;
@@ -68,13 +31,6 @@ function decodeHtmlEntities(raw: string): string {
     .replace(/&#39;|&apos;/g, "'")
     .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
     .trim();
-}
-
-export function extractYouTubeVideoIdFromUrl(url: string): string | null {
-  const m = url.match(
-    /(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([0-9A-Za-z_-]{11})/i
-  );
-  return m ? m[1] : null;
 }
 
 export function extractYouTubePlaylistId(url: string): string | null {
@@ -260,42 +216,8 @@ function findClockTextInNode(node: unknown): number | undefined {
 }
 
 export function extractVideosFromYtInitialData(html: string): AtomFeedVideoEntry[] {
-  const markerIdx = html.indexOf("var ytInitialData = ");
-  if (markerIdx < 0) return [];
-  const jsonStart = html.indexOf("{", markerIdx);
-  if (jsonStart < 0) return [];
-
-  // Extract balanced JSON object quickly
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let jsonEnd = -1;
-  for (let i = jsonStart; i < html.length; i++) {
-    const ch = html[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else if (ch === "{") depth += 1;
-    else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        jsonEnd = i + 1;
-        break;
-      }
-    }
-  }
-  if (jsonEnd <= jsonStart) return [];
-
-  let root: unknown;
-  try {
-    root = JSON.parse(html.slice(jsonStart, jsonEnd));
-  } catch {
-    return [];
-  }
+  const root = readPageObject(html, "var ytInitialData = ");
+  if (!root) return [];
 
   const out: AtomFeedVideoEntry[] = [];
   const seen = new Set<string>();
@@ -618,191 +540,4 @@ export async function parseYouTubeChannelFast(
   }));
 
   return { subscription, episodes };
-}
-
-export async function fetchYouTubeVideoMetaFast(
-  videoUrl: string,
-  options?: {
-    fetchSubtitles?: boolean;
-    fetchImpl?: typeof fetch;
-    parseJson3?: (raw: string) => TranscriptSegment[];
-  }
-): Promise<{
-  videoId: string;
-  title: string;
-  channel: string;
-  description?: string;
-  coverUrl?: string;
-  durationSec: number;
-  language: "en" | "zh";
-  transcript: TranscriptSegment[];
-} | null> {
-  const videoId = extractYouTubeVideoIdFromUrl(videoUrl);
-  if (!videoId) return null;
-  const fetchImpl = options?.fetchImpl ?? proxyFetch;
-
-  let bestMeta: {
-    title: string;
-    channel: string;
-    description?: string;
-    coverUrl?: string;
-    durationSec: number;
-    captionTracks: Array<{ baseUrl?: string; languageCode?: string; kind?: string }>;
-  } | null = null;
-
-  // Tier 1: Direct InnerTube POST /youtubei/v1/player (ANDROID -> IOS, 8s timeout)
-  for (const client of YT_CLIENTS) {
-    try {
-      const res = await fetchImpl(
-        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "User-Agent": client.userAgent,
-            "X-YouTube-Client-Name": client.clientNameId,
-            "X-YouTube-Client-Version": client.version,
-          },
-          body: JSON.stringify({
-            videoId,
-            context: client.context,
-            contentCheckOk: true,
-            racyCheckOk: true,
-          }),
-          signal: AbortSignal.timeout(8_000),
-        }
-      );
-      if (!res.ok) continue;
-      const json = (await res.json()) as {
-        videoDetails?: {
-          title?: string;
-          author?: string;
-          shortDescription?: string;
-          lengthSeconds?: string;
-          thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> };
-        };
-        captions?: {
-          playerCaptionsTracklistRenderer?: {
-            captionTracks?: Array<{
-              baseUrl?: string;
-              languageCode?: string;
-              kind?: string;
-            }>;
-          };
-        };
-      };
-
-      const vd = json.videoDetails;
-      if (!vd?.title) continue;
-      const thumbs = vd.thumbnail?.thumbnails ?? [];
-      const bestThumb =
-        thumbs.sort((a, b) => (b.width ?? 0) - (a.width ?? 0))[0]?.url ??
-        `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
-      const tracks =
-        json.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
-      const candidate = {
-        title: vd.title,
-        channel: vd.author || "YouTube",
-        description: vd.shortDescription?.trim() || undefined,
-        coverUrl: bestThumb,
-        durationSec: Number.parseInt(vd.lengthSeconds ?? "0", 10) || 600,
-        captionTracks: tracks,
-      };
-      if (!bestMeta || tracks.length > 0) {
-        bestMeta = candidate;
-      }
-      if (tracks.length > 0) break;
-    } catch {
-      continue;
-    }
-  }
-
-  // Tier 2: oEmbed ultra-light fallback (<300ms)
-  if (!bestMeta) {
-    try {
-      const res = await fetchImpl(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(
-          `https://www.youtube.com/watch?v=${videoId}`
-        )}&format=json`,
-        { signal: AbortSignal.timeout(6_000) }
-      );
-      if (res.ok) {
-        const oe = (await res.json()) as {
-          title?: string;
-          author_name?: string;
-          thumbnail_url?: string;
-        };
-        if (oe.title) {
-          bestMeta = {
-            title: oe.title,
-            channel: oe.author_name || "YouTube",
-            coverUrl:
-              oe.thumbnail_url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
-            durationSec: 600,
-            captionTracks: [],
-          };
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  if (!bestMeta) return null;
-
-  const titleLang = detectLanguageFromText(bestMeta.title);
-  let transcript: TranscriptSegment[] = [];
-  let language: "en" | "zh" = titleLang;
-
-  if (options?.fetchSubtitles !== false && bestMeta.captionTracks.length > 0) {
-    const manual = bestMeta.captionTracks.filter((t) => t.kind !== "asr");
-    const asr = bestMeta.captionTracks.filter((t) => t.kind === "asr");
-    const prefPrefix = titleLang === "zh" ? ["zh", "en"] : ["en", "zh"];
-    const ordered = [...manual, ...asr].sort((a, b) => {
-      const aLang = (a.languageCode ?? "").toLowerCase();
-      const bLang = (b.languageCode ?? "").toLowerCase();
-      const aScore = prefPrefix.findIndex((p) => aLang.startsWith(p));
-      const bScore = prefPrefix.findIndex((p) => bLang.startsWith(p));
-      return (aScore < 0 ? 9 : aScore) - (bScore < 0 ? 9 : bScore);
-    });
-
-    for (const track of ordered.slice(0, 3)) {
-      if (!track.baseUrl) continue;
-      try {
-        const subUrl = track.baseUrl.includes("fmt=")
-          ? track.baseUrl
-          : `${track.baseUrl}&fmt=json3`;
-        const res = await fetchImpl(subUrl, {
-          headers: { "User-Agent": YT_WEB_UA },
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (!res.ok) continue;
-        const body = await res.text();
-        const segs =
-          body.trim().startsWith("{") && options?.parseJson3
-            ? options.parseJson3(body)
-            : parseSrtOrVtt(body).map((s, i) => ({ id: i + 1, ...s }));
-        if (segs.length > 0) {
-          transcript = segs;
-          language = (track.languageCode ?? "").toLowerCase().startsWith("zh")
-            ? "zh"
-            : "en";
-          break;
-        }
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  return {
-    videoId,
-    title: bestMeta.title,
-    channel: bestMeta.channel,
-    description: bestMeta.description,
-    coverUrl: bestMeta.coverUrl,
-    durationSec: bestMeta.durationSec,
-    language,
-    transcript,
-  };
 }

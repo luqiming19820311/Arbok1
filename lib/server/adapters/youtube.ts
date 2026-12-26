@@ -1,81 +1,23 @@
 import crypto from "node:crypto";
-import path from "node:path";
 import type {
   Episode,
   Subscription,
   TranscriptSegment,
 } from "@/components/arbok/types";
-import { parseSrtOrVtt, runIsolatedSubprocess } from "../asr";
-import { resolveBinary } from "../env";
-import { proxyFetch, resolveEffectiveProxyUrl } from "../proxy";
+import { runIsolatedSubprocess } from "../asr";
+import { parseJson3Subtitles } from "./youtube-captions";
+export { parseJson3Subtitles } from "./youtube-captions";
+import { proxyFetch } from "../proxy";
 import { detectLanguageFromText, formatRelativeDate } from "./podcast";
 import {
   fetchYouTubeVideoMetaFast,
   parseYouTubeChannelFast,
 } from "./youtube-fast";
 
-interface YtDlpFormat {
-  format_id?: string;
-  format_note?: string;
-  language?: string;
-  language_preference?: number;
-  url?: string;
-  ext?: string;
-  vcodec?: string;
-  acodec?: string;
-  height?: number;
-  tbr?: number;
-  protocol?: string;
-}
-
-interface YtDlpSubtitleTrack {
-  ext?: string;
-  url?: string;
-}
-
-interface YtDlpVideoInfo {
-  id?: string;
-  title?: string;
-  description?: string;
-  channel?: string;
-  uploader?: string;
-  channel_id?: string;
-  channel_url?: string;
-  thumbnail?: string;
-  duration?: number;
-  upload_date?: string;
-  timestamp?: number;
-  release_timestamp?: number;
-  webpage_url?: string;
-  url?: string;
-  _type?: string;
-  formats?: YtDlpFormat[];
-  subtitles?: Record<string, YtDlpSubtitleTrack[]>;
-  automatic_captions?: Record<string, YtDlpSubtitleTrack[]>;
-  entries?: YtDlpVideoInfo[];
-}
-
-function findYtDlp(): string {
-  const home = process.env.HOME ?? "";
-  const bin = resolveBinary([
-    path.join(home, ".local", "bin", "yt-dlp"),
-    "/opt/homebrew/bin/yt-dlp",
-    "/usr/local/bin/yt-dlp",
-    "yt-dlp",
-  ]);
-  if (!bin) {
-    throw new Error("未检测到 yt-dlp，请先运行 brew install yt-dlp");
-  }
-  return bin;
-}
-
-function buildProxyArgs(): string[] {
-  const proxyUrl = resolveEffectiveProxyUrl();
-  if (proxyUrl) {
-    return ["--proxy", proxyUrl];
-  }
-  return [];
-}
+import {
+  buildProxyArgs, fetchBestYouTubeSubtitle, findYtDlp,
+  type YtDlpFormat, type YtDlpVideoInfo,
+} from "./youtube-dlp";
 
 function qualityToTargetHeight(quality?: string): number {
   switch (quality) {
@@ -160,151 +102,6 @@ export function pickStreamsFromFormats(
   return {
     videoUrl: bestMuxed?.url,
     audioUrl: audioOnly[0]?.url ?? bestMuxed?.url,
-  };
-}
-
-export function parseJson3Subtitles(raw: string): TranscriptSegment[] {
-  const data = JSON.parse(raw) as {
-    events?: Array<{
-      tStartMs?: number;
-      dDurationMs?: number;
-      segs?: Array<{ utf8?: string }>;
-    }>;
-  };
-
-  const rawItems: Array<{ start: number; end: number; text: string }> = [];
-  for (const ev of data.events ?? []) {
-    const text = (ev.segs ?? [])
-      .map((s) => s.utf8 ?? "")
-      .join("")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!text) continue;
-    const start = Number(((ev.tStartMs ?? 0) / 1000).toFixed(2));
-    const end = Number(
-      (((ev.tStartMs ?? 0) + (ev.dDurationMs ?? 3000)) / 1000).toFixed(2)
-    );
-    rawItems.push({ start, end, text });
-  }
-
-  /* Group fragmented auto-caption chunks into readable sentences while keeping 100% of words and full duration. */
-  const merged: TranscriptSegment[] = [];
-  let bufStart = 0;
-  let bufEnd = 0;
-  let bufText = "";
-
-  const flush = () => {
-    const clean = bufText.trim();
-    if (!clean) return;
-    merged.push({
-      id: merged.length + 1,
-      start: bufStart,
-      end: Math.max(bufEnd, bufStart + 0.5),
-      orig: clean,
-    });
-    bufText = "";
-  };
-
-  for (const item of rawItems) {
-    if (!bufText) {
-      bufStart = item.start;
-      bufEnd = item.end;
-      bufText = item.text;
-    } else {
-      const gap = item.start - bufEnd;
-      const combined = `${bufText} ${item.text}`;
-      const duration = item.end - bufStart;
-      const endsSentence = /[.?!。？！]$/.test(bufText);
-
-      if (endsSentence || gap > 2.5 || combined.length > 140 || duration > 10) {
-        flush();
-        bufStart = item.start;
-        bufEnd = item.end;
-        bufText = item.text;
-      } else {
-        bufText = combined;
-        bufEnd = Math.max(bufEnd, item.end);
-      }
-    }
-  }
-  flush();
-
-  return merged;
-}
-
-function selectSubtitleLanguages(
-  map: Record<string, YtDlpSubtitleTrack[]>,
-  preferredTitleLang: "zh" | "en"
-): string[] {
-  const keys = Object.keys(map);
-  if (keys.length === 0) return [];
-
-  const exactOrder =
-    preferredTitleLang === "zh"
-      ? ["zh-Hans", "zh-CN", "zh", "zh-Hant", "zh-TW", "en", "en-US", "en-orig", "en-GB"]
-      : ["en", "en-orig", "en-US", "en-GB", "zh-Hans", "zh-CN", "zh", "zh-Hant"];
-
-  const chosen: string[] = [];
-  for (const k of exactOrder) {
-    if (map[k] && !chosen.includes(k)) chosen.push(k);
-  }
-  for (const k of keys) {
-    if ((k.startsWith("en") || k.startsWith("zh")) && !chosen.includes(k)) {
-      chosen.push(k);
-    }
-  }
-  for (const k of keys) {
-    if (!chosen.includes(k)) chosen.push(k);
-  }
-  return chosen;
-}
-
-async function fetchBestYouTubeSubtitle(
-  info: YtDlpVideoInfo,
-  fetchImpl: typeof fetch = proxyFetch
-): Promise<{ segments: TranscriptSegment[]; language: "zh" | "en" }> {
-  const titleLang = detectLanguageFromText(info.title ?? "");
-  const sources = [info.subtitles ?? {}, info.automatic_captions ?? {}];
-
-  for (const map of sources) {
-    const orderedLangs = selectSubtitleLanguages(map, titleLang);
-    for (const lang of orderedLangs) {
-      const tracks = map[lang];
-      if (!tracks || tracks.length === 0) continue;
-      const track =
-        tracks.find((t) => t.ext === "json3") ??
-        tracks.find((t) => t.ext === "vtt") ??
-        tracks.find((t) => t.ext === "srv3") ??
-        tracks[0];
-      if (!track?.url) continue;
-      try {
-        const res = await fetchImpl(track.url, {
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-          },
-        });
-        if (!res.ok) continue;
-        const text = await res.text();
-        const segs =
-          track.ext === "json3"
-            ? parseJson3Subtitles(text)
-            : parseSrtOrVtt(text).map((s, i) => ({ id: i + 1, ...s }));
-        if (segs.length > 0) {
-          return {
-            segments: segs,
-            language: lang.startsWith("zh") ? "zh" : "en",
-          };
-        }
-      } catch {
-        continue;
-      }
-    }
-  }
-
-  return {
-    segments: [],
-    language: titleLang,
   };
 }
 
