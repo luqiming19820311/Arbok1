@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { app, BrowserWindow, dialog, ipcMain, Menu, net: electronNet, screen, shell, utilityProcess } = require("electron");
-const { youtubeMenu, handleSubtitleRequest } = require("./youtube-subtitles.cjs");
+const { createYoutubeAccount } = require("./youtube-account.cjs");
+const { handleSubtitleRequest } = require("./youtube-subtitles.cjs");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -8,6 +9,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  buildProxyCandidates,
   downloadFileWithFallback,
   fetchJsonWithFallback,
   fetchTextWithFallback,
@@ -167,7 +169,7 @@ async function startEmbeddedServer() {
       serviceName: "Arbok Embedded Server",
     });
     serverProcess = child;
-    child.on("message", (message) => handleSubtitleRequest(child, dialog, message));
+    child.on("message", (message) => handleSubtitleRequest(child, dialog, message, youtubeAccount));
 
     child.stderr?.on("data", (chunk) => {
       stderrLog = (stderrLog + chunk.toString("utf8")).slice(-4000);
@@ -252,7 +254,6 @@ function setupAppMenu() {
         { role: "selectAll" },
       ],
     },
-    youtubeMenu(dialog),
     {
       label: "视图",
       submenu: [
@@ -833,6 +834,22 @@ function setupAutoUpdater() {
     }
   }, 5000);
 }
+
+const youtubeAccount = createYoutubeAccount({
+  dialog,
+  binary: () => path.join(getBundledBinDir() || "", "yt-dlp"),
+  proxy: () => buildProxyCandidates(updaterState)[0],
+});
+
+ipcMain.handle("arbok:youtube-account", (event, command) => {
+  const frame = event.senderFrame;
+  if (!mainWindow || event.sender !== mainWindow.webContents ||
+      !frame || frame !== event.sender.mainFrame ||
+      new URL(frame.url).origin !== new URL(process.env.ARBOK_DEV_URL || `http://127.0.0.1:${serverPort}`).origin) {
+    throw new Error("Invalid account request");
+  }
+  return youtubeAccount.action(command);
+});
 
 ipcMain.handle("arbok:get-version", () => app.getVersion());
 ipcMain.handle("arbok:get-update-state", () => ({ ...updaterState }));

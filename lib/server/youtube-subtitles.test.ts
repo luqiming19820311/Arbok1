@@ -113,7 +113,7 @@ test("only an explicitly authorized manual retry can use the selected browser", 
     expect(permission).not.toHaveBeenCalled();
     expect(vi.mocked(runIsolatedSubprocess).mock.calls[0][1]).not.toContain("--cookies-from-browser");
     await expect(fetchOfficialSubtitlesForEpisode(id, { force: true, fetchImpl })).resolves.toMatchObject({ needLogin: true });
-    expect(permission).toHaveBeenCalledWith("abc12345678");
+    expect(permission).toHaveBeenCalledWith("abc12345678", true);
     expect(vi.mocked(runIsolatedSubprocess).mock.calls[1][1]).toContain("firefox");
   } finally {
     permission.mockRestore();
@@ -128,4 +128,66 @@ test("videos without tracks get a normal no-caption notice", async () => {
   });
   expect(result.transcript).toEqual([]);
   expect(result.notice).toContain("暂无");
+});
+
+const rss = "https://podcast.latent.space/feed.xml";
+const vtt = "https://rss.beehiiv.com/captions.vtt";
+const enclosure = "https://podcasts.beehiiv.com/test.mp3";
+const feed = (video: string) => `<rss><channel><item>
+  <title>Demo</title>
+  <enclosure url="${enclosure}" type="audio/mpeg"/>
+  <podcast:transcript url="${vtt}" type="text/vtt"/>
+  <itunes:duration>120</itunes:duration>
+  <description>&lt;a href=&quot;https://www.youtube.com/watch?v=${video}&quot;&gt;Watch&lt;/a&gt;</description>
+</item></channel></rss>`;
+const publisherFetch = (video: string): typeof fetch => async (input) => {
+  if (String(input) === rss) return new Response(feed(video));
+  if (String(input) === vtt) return new Response("WEBVTT\n\n00:00:01.200 --> 00:00:04.000\nPublisher caption.");
+  return Response.json({ playabilityStatus: { status: "LOGIN_REQUIRED" } });
+};
+
+test("publisher captions are persisted before prompting for login when the video ID matches", async () => {
+  const { updateEpisodeFields } = await import("./db");
+  updateEpisodeFields(id, { channel: "Latent Space" });
+  const result = await fetchOfficialSubtitlesForEpisode(id, {
+    force: true, fetchImpl: publisherFetch("abc12345678"),
+  });
+  expect(result.transcript[0]).toMatchObject({ start: 1.2, end: 4, orig: "Publisher caption." });
+  expect(getEpisodeById(id)?.transcript).toEqual(result.transcript);
+  expect(runIsolatedSubprocess).not.toHaveBeenCalled();
+});
+
+test("a matching show and title with a different YouTube ID cannot replace subtitles", async () => {
+  const { updateEpisodeFields } = await import("./db");
+  updateEpisodeFields(id, { channel: "Latent Space" });
+  const result = await fetchOfficialSubtitlesForEpisode(id, {
+    force: true, fetchImpl: publisherFetch("xyz12345678"),
+  });
+  expect(result.needLogin).toBe(true);
+  expect(getEpisodeById(id)?.transcript).toEqual([]);
+});
+
+test("authorized yt-dlp reads the caption payload in the same session and removes the temp file", async () => {
+  const fs = await import("node:fs");
+  const auth = await import("./adapters/youtube-auth");
+  const permission = vi.spyOn(auth, "requestSubtitleBrowser").mockResolvedValue("chrome");
+  let output = "";
+  vi.mocked(runIsolatedSubprocess).mockImplementationOnce(async (_, args, options) => {
+    if (options?.cwd && args.includes("--write-auto-subs") && args.includes("--write-subs") &&
+        args.includes("chrome") && args.includes("--no-simulate")) {
+      output = options.cwd + "/track.en.json3";
+      fs.writeFileSync(output, JSON.stringify(captions));
+    }
+    return { stdout: "{}", stderr: "" };
+  });
+  try {
+    const result = await fetchOfficialSubtitlesForEpisode(id, {
+      force: true, fetchImpl: async () => Response.json({ playabilityStatus: { status: "LOGIN_REQUIRED" } }),
+    });
+    expect(result.transcript[0]?.orig).toBe("Hello.");
+    expect(output).not.toBe("");
+    expect(fs.existsSync(output)).toBe(false);
+  } finally {
+    permission.mockRestore();
+  }
 });

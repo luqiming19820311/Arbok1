@@ -244,11 +244,15 @@ export async function fetchOfficialSubtitlesForEpisode(
   if (ep.platform === "youtube") {
     const resolved = await fetchYouTubeCaptions(ep.pageUrl, {
       manual: options?.force,
+      show: ep,
       fetchSubtitles: options?.force || ep.transcript.length === 0,
       fetchImpl: options?.fetchImpl,
     });
     if (resolved.needLogin) return resolved;
-    if (resolved.description) updateEpisodeFields(ep.id, { description: resolved.description });
+    updateEpisodeFields(ep.id, {
+      description: resolved.description,
+      durationSec: "durationSec" in resolved ? resolved.durationSec : undefined,
+    });
     const transcript = resolved.transcript.length
       ? replaceEpisodeTranscript(ep.id, resolved.transcript)
       : options?.force ? [] : ep.transcript;

@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("arbokDesktop", {
   isDesktop: true,
+  youtubeAccount: (command) => ipcRenderer.invoke("arbok:youtube-account", command),
   platform: process.platform,
   getVersion: () => ipcRenderer.invoke("arbok:get-version"),
   getUpdateState: () => ipcRenderer.invoke("arbok:get-update-state"),

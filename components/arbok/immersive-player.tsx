@@ -2265,21 +2265,21 @@ export function ImmersivePlayer({
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
                   <Button
                     data-variant="solid"
-                    disabled={isAsrRunning}
+                    disabled={isAsrRunning || fetchingSubtitles}
                     pendingAnnouncement="正在转写字幕"
                     onClick={() =>
                       onRunAsr(episode.id, localAudioPath.trim() || undefined)
                     }
                   >
                     {asrJob?.status === "failed"
-                      ? "从断点重试转写"
+                      ? asrJob.completedChunks > 0 ? "从断点重试转写" : "重试转写"
                       : "开始转写字幕"}
                   </Button>
                   {!isDemoPlaceholder &&
                     (episode.platform === "youtube" ||
                       episode.platform === "bilibili") && (
                       <Button
-                        disabled={fetchingSubtitles}
+                        disabled={fetchingSubtitles || isAsrRunning}
                         pendingAnnouncement="正在拉取官方字幕"
                         onClick={() => onFetchOfficialSubtitles(episode.id, true)}
                       >
@@ -2287,6 +2287,9 @@ export function ImmersivePlayer({
                       </Button>
                     )}
                   <Button onClick={onOpenAsrSettings}>配置 ASR 引擎</Button>
+                  {episode.platform === "youtube" && !isDemoPlaceholder && (
+                    <Button onClick={onOpenBiliSettings}>YouTube 账号设置</Button>
+                  )}
                   {episode.platform === "bilibili" && (
                     <Button onClick={onOpenBiliSettings}>
                       {biliLoggedIn
@@ -2391,7 +2394,7 @@ export function ImmersivePlayer({
                       side="bottom"
                     >
                       <Button
-                        disabled={isAsrRunning}
+                        disabled={isAsrRunning || fetchingSubtitles}
                         aria-label={isAsrRunning ? "生成中…" : "重新生成"}
                         className="size-8 shrink-0 p-0"
                         pendingAnnouncement="正在重新生成字幕"

@@ -40,6 +40,9 @@ import {
 } from "./env";
 import { getSecret } from "./keychain";
 import { proxyFetch } from "./proxy";
+import { downloadYouTubeAudio } from "./adapters/youtube-audio";
+import { findPublisherEpisode } from "./adapters/youtube-publisher";
+import { extractYouTubeVideoIdFromUrl } from "./adapters/youtube-page";
 
 export interface AsrChunkCheckpoint {
   chunkFiles: string[];
@@ -1208,7 +1211,7 @@ export async function downloadDirectAudioFile(
     redirect: "follow",
     signal,
   });
-  if (!res.ok || !res.body) {
+  if (!res.ok || !res.body || /text\/html|application\/json/i.test(res.headers.get("content-type") ?? "")) {
     throw new Error(`音频直链下载失败 (${res.status})：${audioUrl}`);
   }
 
@@ -1289,7 +1292,7 @@ async function ensureEpisodeAudioFile(
     .readdirSync(cacheDir)
     .find(
       (f) =>
-        /\.(wav|mp3|m4a|ogg|flac)$/i.test(f) &&
+        /\.(wav|mp3|m4a|ogg|flac|webm|mp4|opus)$/i.test(f) &&
         !f.startsWith("chunk_") &&
         !f.endsWith(".part") &&
         fs.statSync(path.join(cacheDir, f)).size > 1024
@@ -1363,6 +1366,30 @@ async function ensureEpisodeAudioFile(
         // Proceed to yt-dlp fallback below.
       }
     }
+  }
+
+  if (options?.platform === "youtube") {
+    const videoId = extractYouTubeVideoIdFromUrl(pageUrl);
+    if (!videoId) throw new Error("无法识别 YouTube 视频链接。");
+    const ep = getEpisodeById(episodeId);
+    if (ep) {
+      const published = await findPublisherEpisode(ep, videoId, fetchImpl, signal);
+      if (published?.audioUrl) {
+        onStatus("已匹配同一期官方播客，正在下载音频…", 6);
+        const file = await tryDirectDownload(published.audioUrl);
+        if (file) {
+          if (published.durationSec) updateEpisodeFields(episodeId, { durationSec: published.durationSec });
+          return file;
+        }
+      }
+    }
+    onStatus("正在下载 YouTube 音频…", 12);
+    await downloadYouTubeAudio(videoId, episodeId, path.join(cacheDir, "source.%(ext)s"), signal);
+    const output = fs.readdirSync(cacheDir).find(name =>
+      /^source\.\w+$/.test(name) && !name.endsWith(".part") &&
+      fs.statSync(path.join(cacheDir, name)).size > 1024);
+    if (!output) throw new Error("未下载到可用的 YouTube 音频。");
+    return path.join(cacheDir, output);
   }
 
   const home = process.env.HOME ?? "";
@@ -1961,8 +1988,9 @@ export async function runLocalQwen3AsrJob(
     "splitting",
     22,
     "正在使用 Qwen3-ASR 0.6B 切分 16kHz 音频分片（支持边转边看字幕）…",
-    0,
-    1
+    existingCkpt?.completedSegments.length ?? 0,
+    existingCkpt?.chunkFiles.length ?? 1,
+    existingCkpt
   );
 
   const chunks = await splitAudioForLocalWhisper(
@@ -2044,27 +2072,24 @@ export async function runLocalQwen3AsrJob(
       );
 
       const { qwenPrompt } = getEpisodeHotwordsPrompt(episodeId);
-      const { stdout } = await runIsolatedSubprocess(
-        mtmdBin,
-        [
-          "-m",
-          options.modelPath,
-          "--mmproj",
-          mmprojPath,
-          "--audio",
-          chunks[idx],
-          "-p",
-          qwenPrompt,
-          "--temp",
-          "0",
-          "-n",
-          "1024",
-        ],
-        {
-          episodeId,
-          signal: options.signal,
-        }
-      );
+      const args = [
+        "-m", options.modelPath, "--mmproj", mmprojPath, "--audio", chunks[idx],
+        "-p", qwenPrompt, "--temp", "0", "-n", "1024",
+      ];
+      const processOptions = { episodeId, signal: options.signal };
+      const { stdout } = await runIsolatedSubprocess(mtmdBin, args, processOptions)
+        .catch((error) => {
+          if (options.signal?.aborted || !/command buffer failure|ggml_metal|MTLCommandBuffer/i.test(String(error))) {
+            throw error;
+          }
+          saveQwenState(
+            "transcribing", basePct, `图形处理器运行失败，正在用 CPU 重试第 ${idx + 1}/${chunks.length} 段…`,
+            completedMap.size, chunks.length, buildCheckpoint()
+          );
+          return runIsolatedSubprocess(mtmdBin, [
+            ...args, "--no-mmproj-offload", "--gpu-layers", "0",
+          ], processOptions);
+        });
 
       const parsedText = parseQwen3AsrOutput(stdout);
       const segs = splitQwen3TextToTimedSegments(parsedText, offset, chunkDur);
@@ -2656,8 +2681,12 @@ export function startAsrJob(
   cancelAsrJob(episodeId);
 
   const force = Boolean(options?.force);
-  const providerLabel =
-    engine === "cloud" ? settings.cloudAsrProvider : settings.localAsrModelId;
+  const providerLabel = engine === "cloud" ? settings.cloudAsrProvider
+    : listLocalAsrModels().find(model => model.id === settings.localAsrModelId)?.name
+      ?? settings.localAsrModelId;
+  const previous = !force && !options?.localAudioPath ? getAsrJob(episodeId) : null;
+  const resume = previous?.engine === engine && previous.provider === providerLabel &&
+    previous.status !== "completed" && previous.checkpoint ? previous : null;
 
   const controller = new AbortController();
   activeControllers.set(episodeId, controller);
@@ -2673,11 +2702,12 @@ export function startAsrJob(
       : engine === "cloud"
         ? "准备云端 ASR 任务…"
         : "准备本地离线 ASR 子进程…",
-    completedChunks: 0,
-    totalChunks: 1,
+    completedChunks: resume?.completedChunks ?? 0,
+    totalChunks: resume?.totalChunks ?? 1,
     updatedAt: Date.now(),
   };
-  saveAsrJob(initial);
+  const preparing = { ...initial, checkpoint: resume?.checkpoint };
+  saveAsrJob(preparing);
   updateEpisodeFields(episodeId, { subtitleStatus: "transcribing" });
 
   void (async () => {
@@ -2704,7 +2734,7 @@ export function startAsrJob(
         const sub = listSubscriptions().find((s) => s.id === ep.subId);
         if (sub?.sourceUrl) {
           saveAsrJob({
-            ...initial,
+            ...preparing,
             status: "downloading",
             progress: 4,
             message: "先检查播客 RSS 是否自带官方时间戳字幕…",
@@ -2742,7 +2772,7 @@ export function startAsrJob(
         controller.signal,
         (msg, progress) => {
           saveAsrJob({
-            ...initial,
+            ...preparing,
             status: "downloading",
             progress,
             message: msg,
@@ -2762,7 +2792,7 @@ export function startAsrJob(
       } else {
         const chunkPlan = getCloudAsrChunkPlan(settings.cloudAsrProvider);
         saveAsrJob({
-          ...initial,
+          ...preparing,
           status: "splitting",
           progress: 25,
           message:

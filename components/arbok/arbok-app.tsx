@@ -2586,13 +2586,21 @@ export function ArbokApp({
               : ep
           )
         );
+        if (data.transcript?.length) {
+          setAsrJobs(prev => {
+            if (prev[epId]?.status !== "failed") return prev;
+            const next = { ...prev };
+            delete next[epId];
+            return next;
+          });
+        }
         if (data.transcript && data.transcript.length > 0 && force) {
           toaster.success(`已拉取完整官方字幕（共 ${data.transcript.length} 句）`);
         } else if (force && (!data.transcript || data.transcript.length === 0)) {
           if (data.needLogin) {
             toaster.warning(
               data.notice ??
-                "该 B站视频官方 AI 字幕需要登录后解锁，请先在「偏好设置 → B站账号」扫码登录"
+                "该 B站视频官方 AI 字幕需要登录后解锁，请先在「偏好设置 → 账号鉴权」扫码登录"
             );
           } else {
             toaster.info(
@@ -2605,7 +2613,7 @@ export function ArbokApp({
         if (data.needLogin) {
           toaster.warning(
             data.notice ??
-              "该 B站视频官方 AI 字幕需要登录后解锁，请先在「偏好设置 → B站账号」扫码登录"
+              "该 B站视频官方 AI 字幕需要登录后解锁，请先在「偏好设置 → 账号鉴权」扫码登录"
           );
         } else {
           toaster.info(

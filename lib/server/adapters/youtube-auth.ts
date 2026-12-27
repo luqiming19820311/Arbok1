@@ -8,7 +8,7 @@ interface ParentPort {
 
 type Reply = { type: string; id: string; browser?: string };
 
-export function requestSubtitleBrowser(videoId: string): Promise<string | undefined> {
+export function requestSubtitleBrowser(videoId: string, prompt = false, audio = false): Promise<string | undefined> {
   const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
   if (!port) return Promise.resolve(undefined);
   const id = randomUUID();
@@ -25,6 +25,6 @@ export function requestSubtitleBrowser(videoId: string): Promise<string | undefi
     }
     const timer = setTimeout(finish, 60_000);
     port.on("message", receive);
-    port.postMessage({ type: "youtube-subtitle-auth", videoId, id });
+    port.postMessage({ type: "youtube-subtitle-auth", videoId, id, prompt, audio });
   });
 }

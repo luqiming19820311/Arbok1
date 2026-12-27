@@ -9,6 +9,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@ui-sdk/react/alert-dialog";
+import { YoutubeAccount } from "./youtube-account";
 import { Button } from "@ui-sdk/react/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field";
@@ -1439,6 +1440,7 @@ export function SettingsDialog({
                   <Button onClick={onSaveBiliCookie}>保存 B站 Cookie 到钥匙串</Button>
                 </div>
               </Field>
+              <YoutubeAccount />
             </div>
           </TabsPanel>
 

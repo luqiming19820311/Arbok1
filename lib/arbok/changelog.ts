@@ -13,6 +13,24 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.3-beta.2",
+    date: "2026-12-27",
+    items: [
+      {
+        kind: "new",
+        text: "在「偏好设置 → 账号鉴权」管理 B 站和 YouTube。可通过浏览器登录 YouTube，验证后供本次运行期间手动拉取字幕和转写音频使用。",
+      },
+      {
+        kind: "fix",
+        text: "YouTube 受限时，支持从 Latent Space 官方播客或已订阅的同名播客获取同一期字幕和音频。匹配时同时核对视频 ID 和标题。",
+      },
+      {
+        kind: "fix",
+        text: "修复转写重试丢失分片断点的问题。Qwen3 遇到 Metal 计算错误时会用 CPU 重试当前分片。音频下载沿用代理设置，拉取字幕成功后清除上次转写失败提示。",
+      },
+    ],
+  },
+  {
     version: "0.3.3-beta.1",
     date: "2026-12-26",
     items: [
