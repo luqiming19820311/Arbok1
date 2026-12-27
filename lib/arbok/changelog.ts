@@ -13,6 +13,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.3-beta.4",
+    date: "2026-12-27",
+    items: [
+      { kind: "fix", text: "修复 YouTube 应用内登录成功后因 Electron 会话校验异常导致弹窗未自动关闭、主界面仍显示未登录的问题。" },
+      { kind: "improve", text: "优化 YouTube 订阅频道解析逻辑，兼容更多页面结构并在登录完成后自动聚焦主窗口。" },
+    ],
+  },
+  {
     version: "0.3.3-beta.3",
     date: "2026-12-27",
     items: [

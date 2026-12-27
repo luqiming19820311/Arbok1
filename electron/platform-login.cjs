@@ -2,10 +2,40 @@
 const { promisify } = require("node:util");
 const execute = promisify(require("node:child_process").execFile);
 
+const YOUTUBE_ORIGINS = ["https://www.youtube.com", "https://youtube.com", "https://m.youtube.com"];
+
 function loginOrigin(raw) {
   const url = URL.parse(raw);
-  return !!url && ["https://accounts.google.com", "https://www.youtube.com", "https://youtube.com",
+  return !!url && [...YOUTUBE_ORIGINS, "https://accounts.google.com",
     "https://consent.youtube.com", "https://accounts.youtube.com", "https://consent.google.com"].includes(url.origin);
+}
+
+function isYoutubePage(raw) {
+  const url = URL.parse(raw);
+  return !!url && YOUTUBE_ORIGINS.includes(url.origin);
+}
+
+function extractInitialData(html) {
+  const match = /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*/i.exec(html);
+  if (!match) return null;
+  const start = html.indexOf("{", match.index + match[0].length);
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth += 1;
+    else if (ch === "}" && --depth === 0) return JSON.parse(html.slice(start, i + 1));
+  }
+  return null;
 }
 
 function youtubeJar(cookies) {
@@ -21,12 +51,12 @@ function youtubeJar(cookies) {
 
 function youtubeChannels(html) {
   if (!/"LOGGED_IN"\s*:\s*true/.test(html)) throw new Error("Login required");
-  const data = html.match(/(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*(\{[\s\S]*?\})\s*;?\s*<\/script>/i);
-  if (!data) throw new Error("Channel list unavailable");
+  const initialData = extractInitialData(html);
+  if (!initialData) throw new Error("Channel list unavailable");
   const channels = new Map();
   const visit = (item) => {
     if (!item || typeof item !== "object" || channels.size >= 200) return;
-    const channel = item.channelRenderer;
+    const channel = item.channelRenderer || item.gridChannelRenderer;
     if (channel) {
       const id = channel.channelId;
       const name = channel.title?.simpleText || channel.title?.runs?.map(run => run.text).join("");
@@ -37,7 +67,7 @@ function youtubeChannels(html) {
     }
     Object.values(item).forEach(visit);
   };
-  visit(JSON.parse(data[1]).contents);
+  visit(initialData.contents);
   return [...channels.values()];
 }
 
@@ -89,7 +119,10 @@ function createNativeLogin({ session, BrowserWindow, parent, proxy }) {
     const res = await partition().fetch("https://www.youtube.com/feed/channels", {
       cache: "no-store", signal: AbortSignal.timeout(12000),
     });
-    if (!res.ok || new URL(res.url).origin !== "https://www.youtube.com") throw new Error("Login unavailable");
+    if (res.status === 401 || res.status === 403) return "";
+    if (!res.ok || (res.url && new URL(res.url).origin !== "https://www.youtube.com")) {
+      throw new Error("Login unavailable");
+    }
     return res.text();
   }
   async function cookies() {
@@ -129,14 +162,20 @@ function createNativeLogin({ session, BrowserWindow, parent, proxy }) {
       let checking = false;
       let failed = false;
       const check = async () => {
-        if (checking || popup !== win || !web.getURL().startsWith("https://www.youtube.com/")) return;
+        if (checking || popup !== win || win.isDestroyed() || !isYoutubePage(web.getURL())) return;
         checking = true;
         try {
-          if (await verify() && popup === win) win.close();
+          if (await verify() && popup === win && !win.isDestroyed()) {
+            failed = false;
+            win.close();
+            parent()?.focus?.();
+          }
         } catch { failed = true; }
         finally { checking = false; }
       };
-      const timer = setInterval(check, 2500);
+      const timer = setInterval(check, 1500);
+      web.on("did-navigate", check);
+      web.on("did-navigate-in-page", check);
       web.on("did-finish-load", check);
       win.once("closed", () => {
         generation++;
