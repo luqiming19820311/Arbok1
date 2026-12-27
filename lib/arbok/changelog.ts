@@ -13,6 +13,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.3-beta.3",
+    date: "2026-12-27",
+    items: [
+      { kind: "new", text: "「账号鉴权」新增 YouTube、B 站平台切换和连接状态。YouTube 支持应用内登录，保留外部浏览器登录。B 站支持扫码登录。" },
+      { kind: "new", text: "支持从 YouTube 应用内登录账号和 B 站账号选择导入频道，可直接添加、筛选、更新和退订 Arbok 中的频道。" },
+      { kind: "fix", text: "从播放器打开账号设置时自动选中对应平台，导入频道不会打断当前播放。" },
+    ],
+  },
+  {
     version: "0.3.3-beta.2",
     date: "2026-12-27",
     items: [

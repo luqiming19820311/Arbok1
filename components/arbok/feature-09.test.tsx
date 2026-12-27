@@ -124,6 +124,8 @@ test("09-新增功能 Settings: foreign show name segmented toggle, listen-while
 
   const { rerender } = render(
     <SettingsDialog
+      accountPlatform="youtube"
+      channels={{ subscriptions: [], add: async () => ({ ok: true }), refresh: async () => {}, remove: async () => {} }}
       onClose={() => {}}
       activeTab="general"
       onActiveTabChange={() => {}}
@@ -206,6 +208,8 @@ test("09-新增功能 Settings: foreign show name segmented toggle, listen-while
   // Item 8: ASR tab shows external Voconly model card, rescan button & 时间轴精对齐 switch
   rerender(
     <SettingsDialog
+      accountPlatform="youtube"
+      channels={{ subscriptions: [], add: async () => ({ ok: true }), refresh: async () => {}, remove: async () => {} }}
       onClose={() => {}}
       activeTab="asr"
       onActiveTabChange={() => {}}

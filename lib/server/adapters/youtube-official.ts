@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseJson3Subtitles } from "./youtube-captions";
 import { loadPublisherCaptions } from "./youtube-publisher";
+import { withYoutubeSession } from "./youtube-session";
 import { requestSubtitleBrowser } from "./youtube-auth";
 import { parseSrtOrVtt, runIsolatedSubprocess } from "../asr";
 import { buildProxyArgs, fetchBestYouTubeSubtitle, findYtDlp, type YtDlpVideoInfo } from "./youtube-dlp";
@@ -36,15 +37,15 @@ export async function fetchYouTubeCaptions(
   let info: YtDlpVideoInfo | null = null;
   const cwd = browser ? await fs.mkdtemp(path.join(os.tmpdir(), "arbok-captions-")) : undefined;
   try {
-    const { stdout } = await runIsolatedSubprocess(findYtDlp(), [
+    const { stdout } = await withYoutubeSession(browser, authArgs => runIsolatedSubprocess(findYtDlp(), [
       "--ignore-config", "--dump-single-json", "--no-warnings", "--no-playlist", "--skip-download",
       "--ignore-no-formats-error", "--socket-timeout", "6", "--extractor-retries", "0",
       ...(browser ? [
-        "--cookies-from-browser", browser, "--no-simulate", "--write-subs", "--write-auto-subs",
+        ...authArgs, "--no-simulate", "--write-subs", "--write-auto-subs",
         "--sub-format", "json3/vtt", "-o", "track.%(ext)s",
       ] : []),
       ...buildProxyArgs(), `https://www.youtube.com/watch?v=${id}`,
-    ], { cwd, signal: AbortSignal.timeout(browser ? 60_000 : 15_000) });
+    ], { cwd, signal: AbortSignal.timeout(browser ? 60_000 : 15_000) }));
     // Some tracks require the same session for both discovery and download.
     if (cwd) {
       const file = (await fs.readdir(/*turbopackIgnore: true*/ cwd))

@@ -7,7 +7,7 @@ function setup() {
   const child = { pid: 42, postMessage: vi.fn() };
   const dialog = { showMessageBox: vi.fn(async () => ({ response: 1 })) };
   const execute = vi.fn(async () => ({ stdout: "WL\n" }));
-  const account = createYoutubeAccount({ dialog, binary: () => "yt-dlp", proxy: () => "", execute });
+  const account = createYoutubeAccount({ dialog, native: undefined, binary: () => "yt-dlp", proxy: () => "", execute });
   const request = (prompt: boolean, audio = false) => handleSubtitleRequest(child, dialog, {
     type: "youtube-subtitle-auth", id: "test", videoId: "abc12345678", prompt, audio,
   }, account);
@@ -20,7 +20,7 @@ test("login opens the selected browser and only a verified account enables manua
   expect(dialog.showMessageBox).not.toHaveBeenCalled();
   expect((await account.action("login")).state).toBe("pending");
   expect(execute).toHaveBeenCalledWith("/usr/bin/open", ["-a", "Google Chrome", "https://www.youtube.com/signin"]);
-  expect(account.browser()).toBeUndefined();
+  expect(await account.browser()).toBeUndefined();
   expect((await account.action("verify")).state).toBe("connected");
   for (const audio of [true, false]) {
     await request(true, audio);
@@ -42,7 +42,7 @@ test("a blocked, empty or cancelled login never marks the browser as connected",
   expect((await account.action("verify")).state).toBe("pending");
   execute.mockRejectedValueOnce(new Error("private browser error"));
   expect((await account.action("verify")).error).not.toContain("private browser error");
-  expect(account.browser()).toBeUndefined();
+  expect(await account.browser()).toBeUndefined();
 });
 
 test("a one-off choice requires a prompt and never authorizes the next job", async () => {

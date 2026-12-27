@@ -9,7 +9,8 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@ui-sdk/react/alert-dialog";
-import { YoutubeAccount } from "./youtube-account";
+import { PlatformAccounts } from "./youtube-account";
+import type { ChannelActions, VideoPlatform } from "./account-channels";
 import { Button } from "@ui-sdk/react/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Field, FieldDescription, FieldLabel } from "@ui-sdk/react/field";
@@ -67,7 +68,6 @@ import {
   MessageSquareIcon,
   MicIcon,
   PanelLeftIcon,
-  QrCodeIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
@@ -148,6 +148,8 @@ interface SettingsDialogProps {
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   activeTab: string;
+  accountPlatform: VideoPlatform;
+  channels: ChannelActions;
   onActiveTabChange: (tab: string) => void;
   settings: AppSettings;
   keyStatus: KeychainStatus;
@@ -277,6 +279,8 @@ export function SettingsDialog({
   sidebarCollapsed = false,
   onToggleSidebar,
   activeTab,
+  accountPlatform,
+  channels,
   onActiveTabChange,
   settings,
   keyStatus,
@@ -1364,55 +1368,10 @@ export function SettingsDialog({
           </TabsPanel>
 
           <TabsPanel value="bili">
-            <div className="flex flex-col gap-4">
-              <div className="flex items-start gap-4 rounded-lg border border-[var(--ui-border)] bg-[var(--arbok-surface)] p-4">
-                <div className="flex size-32 shrink-0 flex-col items-center justify-center overflow-hidden rounded-lg border border-[var(--ui-border)] bg-white p-1.5 text-[#141416]">
-                  {settings.biliLoggedIn ? (
-                    <div className="text-center">
-                      <div className="text-sm font-semibold text-[#15803d]">已登录</div>
-                      <div className="mt-1 text-[11px] text-[#52525b]">
-                        Keychain 已托管
-                      </div>
-                    </div>
-                  ) : biliQr?.qrSvg ? (
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    <img
-                      src={`data:image/svg+xml;utf8,${encodeURIComponent(biliQr.qrSvg)}`}
-                      alt="B站登录二维码"
-                      className="size-full object-contain"
-                    />
-                  ) : (
-                    <QrCodeIcon className="size-20" aria-hidden="true" />
-                  )}
-                </div>
-                <div className="flex-1">
-                  <div className="text-sm font-semibold text-[var(--ui-foreground)]">
-                    {settings.biliLoggedIn
-                      ? "已登录 B站账号"
-                      : "打开哔哩哔哩 App 扫一扫登录"}
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[var(--ui-muted-foreground)]">
-                    {settings.biliLoggedIn
-                      ? "已解锁 1080P+ 高清画质与 B站官方 AI 字幕（BCC）。登录凭证仅加密存于本机 macOS Keychain。"
-                      : biliQr?.message ||
-                        "解锁 1080P+ 高清画质与 B站官方 AI 字幕（BCC）。点击下方按钮获取实时登录二维码。"}
-                  </p>
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {settings.biliLoggedIn ? (
-                      <Button onClick={onLogoutBili}>退出 B站登录</Button>
-                    ) : (
-                      <Button
-                        data-variant="solid"
-                        pendingAnnouncement="正在获取 B站登录二维码"
-                        onClick={onStartBiliQr}
-                      >
-                        {biliQr ? "刷新 B站二维码" : "获取 B站登录二维码"}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
+            {activeTab === "bili" && <PlatformAccounts
+              initial={accountPlatform} actions={channels}
+              bili={{ connected: settings.biliLoggedIn, qr: biliQr, login: onStartBiliQr, logout: onLogoutBili }}
+            >
               <Field name="biliCookie">
                 <FieldLabel>备用方案：手动粘贴 B站 SESSDATA</FieldLabel>
                 <PasswordInput
@@ -1440,8 +1399,7 @@ export function SettingsDialog({
                   <Button onClick={onSaveBiliCookie}>保存 B站 Cookie 到钥匙串</Button>
                 </div>
               </Field>
-              <YoutubeAccount />
-            </div>
+            </PlatformAccounts>}
           </TabsPanel>
 
           <TabsPanel value="llm">

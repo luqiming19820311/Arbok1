@@ -48,3 +48,16 @@ test("cancelling while choosing a browser prevents an authenticated download", a
   await expect(audio(controller.signal)).rejects.toThrow();
   expect(run).toHaveBeenCalledTimes(1);
 });
+
+test("in-app login uses a private temporary file and clears it even on failure", async () => {
+  const fs = await import("node:fs");
+  const { withYoutubeSession } = await import("./adapters/youtube-session");
+  let file = "";
+  await expect(withYoutubeSession({ jar: "fixture" }, async args => {
+    expect(args[0]).toBe("--cookies");
+    file = args[1];
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    throw new Error("cancelled");
+  })).rejects.toThrow("cancelled");
+  expect(fs.existsSync(file)).toBe(false);
+});

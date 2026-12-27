@@ -3,7 +3,8 @@ async function handleSubtitleRequest(child, dialog, message, account) {
   const reply = (browser) => {
     if (child.pid) child.postMessage({ type: "youtube-subtitle-reply", id: message.id, browser });
   };
-  const connected = account?.browser();
+  let connected;
+  try { connected = await account?.browser(); } catch { /* Allow one-off login below. */ }
   if (connected) return reply(connected);
   if (!message.prompt) return reply();
 

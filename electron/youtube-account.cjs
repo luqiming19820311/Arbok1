@@ -14,7 +14,7 @@ const browsers = [
   ["safari", "Safari"],
 ];
 
-function createYoutubeAccount({ dialog, binary, proxy, execute = run }) {
+function createYoutubeAccount({ dialog, binary, proxy, native, execute = run }) {
   let selected;
   let verified = false;
   let revision = 0;
@@ -28,7 +28,17 @@ function createYoutubeAccount({ dialog, binary, proxy, execute = run }) {
   }
 
   async function action(command) {
+    if (native && (command === "native" || (command === "status" && !selected))) {
+      const token = ++revision;
+      try {
+        const ok = command === "native" ? await native.login() : await native.verify();
+        if (token === revision && ok) return { state: "connected", browser: "Arbok", error: undefined };
+      } catch {
+        return status("未能验证 YouTube 登录，请检查网络或使用浏览器登录。");
+      }
+    }
     if (command === "disconnect") {
+      if (native) await native.disconnect();
       revision++;
       selected = undefined;
       verified = false;
@@ -74,7 +84,12 @@ function createYoutubeAccount({ dialog, binary, proxy, execute = run }) {
     return status();
   }
 
-  return { action, browser: () => verified ? selected?.[0] : undefined };
+  async function browser() {
+    if (selected) return verified ? selected[0] : undefined;
+    return native?.authorization();
+  }
+
+  return { action, browser };
 }
 
 module.exports = { createYoutubeAccount };

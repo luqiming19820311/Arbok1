@@ -6,14 +6,15 @@ interface ParentPort {
   postMessage(value: unknown): void;
 }
 
-type Reply = { type: string; id: string; browser?: string };
+type Authorization = string | { jar: string };
+type Reply = { type: string; id: string; browser?: Authorization };
 
-export function requestSubtitleBrowser(videoId: string, prompt = false, audio = false): Promise<string | undefined> {
+export function requestSubtitleBrowser(videoId: string, prompt = false, audio = false): Promise<Authorization | undefined> {
   const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
   if (!port) return Promise.resolve(undefined);
   const id = randomUUID();
   return new Promise((resolve) => {
-    function finish(browser?: string) {
+    function finish(browser?: Authorization) {
       clearTimeout(timer);
       port!.off("message", receive);
       resolve(browser);
@@ -21,7 +22,8 @@ export function requestSubtitleBrowser(videoId: string, prompt = false, audio = 
     function receive({ data }: { data: Reply }) {
       if (data?.type !== "youtube-subtitle-reply" || data.id !== id) return;
       const browser = data.browser;
-      finish(browser && ["chrome", "edge", "firefox", "safari"].includes(browser) ? browser : undefined);
+      if (typeof browser === "object" && browser?.jar?.startsWith("# Netscape HTTP Cookie File")) return finish(browser);
+      finish(typeof browser === "string" && ["chrome", "edge", "firefox", "safari"].includes(browser) ? browser : undefined);
     }
     const timer = setTimeout(finish, 60_000);
     port.on("message", receive);

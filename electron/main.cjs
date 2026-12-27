@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-const { app, BrowserWindow, dialog, ipcMain, Menu, net: electronNet, screen, shell, utilityProcess } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, net: electronNet, session, screen, shell, utilityProcess } = require("electron");
 const { createYoutubeAccount } = require("./youtube-account.cjs");
 const { handleSubtitleRequest } = require("./youtube-subtitles.cjs");
 const { execFile, spawn } = require("node:child_process");
@@ -835,18 +835,31 @@ function setupAutoUpdater() {
   }, 5000);
 }
 
+const { createNativeLogin, readBiliFollows } = require("./platform-login.cjs");
+const youtubeSession = createNativeLogin({
+  session, BrowserWindow, parent: () => mainWindow, proxy: () => buildProxyCandidates(updaterState)[0],
+});
 const youtubeAccount = createYoutubeAccount({
+  native: youtubeSession,
   dialog,
   binary: () => path.join(getBundledBinDir() || "", "yt-dlp"),
   proxy: () => buildProxyCandidates(updaterState)[0],
 });
 
-ipcMain.handle("arbok:youtube-account", (event, command) => {
+ipcMain.handle("arbok:youtube-account", async (event, command) => {
   const frame = event.senderFrame;
   if (!mainWindow || event.sender !== mainWindow.webContents ||
       !frame || frame !== event.sender.mainFrame ||
       new URL(frame.url).origin !== new URL(process.env.ARBOK_DEV_URL || `http://127.0.0.1:${serverPort}`).origin) {
     throw new Error("Invalid account request");
+  }
+  if (command === "channels" || command === "followings") {
+    try {
+      const items = command === "channels" ? await youtubeSession.channels() : await readBiliFollows(electronNet);
+      return { items };
+    } catch {
+      return { error: "读取失败，请检查账号登录状态和网络后重试。" };
+    }
   }
   return youtubeAccount.action(command);
 });

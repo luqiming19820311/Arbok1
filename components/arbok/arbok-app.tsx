@@ -404,6 +404,7 @@ export function ArbokApp({
   const preSettingsViewRef = useRef<"list" | "player">("list");
   const settingsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const settingsAutoPipRef = useRef(false);
+  const [accountPlatform, setAccountPlatform] = useState<"youtube" | "bilibili">("youtube");
   const [settingsTab, setSettingsTab] = useState("general");
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [exportSubtitlesOpen, setExportSubtitlesOpen] = useState(false);
@@ -2750,7 +2751,8 @@ export function ArbokApp({
   }
 
   async function handleAddUrl(
-    url: string
+    url: string,
+    openAfterImport = true
   ): Promise<{ ok: boolean; error?: string }> {
     if (!isBrowserBackendEnabled()) {
       const detected = detectPlatformFromUrl(url) ?? "podcast";
@@ -2797,7 +2799,7 @@ export function ArbokApp({
       };
       setEpisodes((prev) => [newEpisode, ...prev]);
       toaster.success(`已解析并导入 ${meta.label} 内容`);
-      openEpisode(newId);
+      if (openAfterImport) openEpisode(newId);
       return { ok: true };
     }
 
@@ -2838,6 +2840,7 @@ export function ArbokApp({
         toaster.success(`已解析并导入「${data.episode.title}」`);
       }
 
+      if (!openAfterImport) return { ok: true };
       setCurrentEpId(data.episode.id);
       setViewMode("player");
       setAudioOnly(false);
@@ -5976,6 +5979,7 @@ export function ArbokApp({
               onSendChat={handleSendChat}
               onClearChat={handleClearChat}
               onOpenBiliSettings={() => {
+                setAccountPlatform(currentEpisode.platform === "youtube" ? "youtube" : "bilibili");
                 setSettingsTab("bili");
                 handleSettingsDialogOpenChange(true);
               }}
@@ -6040,6 +6044,13 @@ export function ArbokApp({
               }
               sidebarCollapsed={sidebarCollapsed}
               onToggleSidebar={() => setSidebarCollapsed(false)}
+              accountPlatform={accountPlatform}
+              channels={{
+                subscriptions,
+                add: url => handleAddUrl(url, false),
+                refresh: handleRefreshChannel,
+                remove: handleUnsubscribeMany,
+              }}
               activeTab={settingsTab}
               onActiveTabChange={setSettingsTab}
               settings={settings}
