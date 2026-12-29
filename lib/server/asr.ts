@@ -187,6 +187,11 @@ export async function runIsolatedSubprocess(
   }
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new Error("ASR 任务已被用户取消"));
+      return;
+    }
+
     const child = spawn(command, args, {
       cwd: options?.cwd,
       stdio: ["ignore", "pipe", "pipe"],
@@ -199,6 +204,14 @@ export async function runIsolatedSubprocess(
     let stdout = "";
     let stderr = "";
     let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearKillTimer = () => {
+      if (killTimer !== null) {
+        clearTimeout(killTimer);
+        killTimer = null;
+      }
+    };
 
     const cleanup = () => {
       if (options?.episodeId && activeChildren.get(options.episodeId) === child) {
@@ -209,7 +222,29 @@ export async function runIsolatedSubprocess(
 
     const onAbort = () => {
       if (!child.killed) {
-        child.kill("SIGTERM");
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // Ignore ESRCH.
+        }
+      }
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(new Error("ASR 任务已被用户取消"));
+      }
+      if (killTimer === null && child.exitCode === null && child.signalCode === null) {
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          try {
+            if (child.exitCode === null && child.signalCode === null) {
+              child.kill("SIGKILL");
+            }
+          } catch {
+            // Ignore ESRCH.
+          }
+        }, 1500);
+        killTimer.unref?.();
       }
     };
     options?.signal?.addEventListener("abort", onAbort);
@@ -241,6 +276,7 @@ export async function runIsolatedSubprocess(
     });
 
     child.on("close", (code, sig) => {
+      clearKillTimer();
       if (settled) return;
       settled = true;
       cleanup();

@@ -11,12 +11,14 @@ export interface YtDlpFormat {
   language?: string;
   language_preference?: number;
   url?: string;
+  manifest_url?: string;
   ext?: string;
   vcodec?: string;
   acodec?: string;
   height?: number;
   tbr?: number;
   protocol?: string;
+  http_headers?: Record<string, string>;
 }
 
 interface YtDlpSubtitleTrack {
@@ -39,6 +41,8 @@ export interface YtDlpVideoInfo {
   release_timestamp?: number;
   webpage_url?: string;
   url?: string;
+  vcodec?: string;
+  acodec?: string;
   _type?: string;
   formats?: YtDlpFormat[];
   subtitles?: Record<string, YtDlpSubtitleTrack[]>;
@@ -66,6 +70,29 @@ export function buildProxyArgs(): string[] {
     return ["--proxy", proxyUrl];
   }
   return [];
+}
+
+export function buildJsRuntimeArgs(): string[] {
+  const args: string[] = [];
+  const bundledNode = process.env.ARBOK_NODE_RUNTIME_PATH?.trim();
+  const nodeBin = resolveBinary([
+    ...(bundledNode ? [bundledNode] : []),
+    "/opt/homebrew/bin/node",
+    "/usr/local/bin/node",
+    "node",
+  ]);
+  if (nodeBin) {
+    args.push("--js-runtimes", `node:${nodeBin}`);
+  }
+  const denoBin = resolveBinary([
+    "/opt/homebrew/bin/deno",
+    "/usr/local/bin/deno",
+    "deno",
+  ]);
+  if (denoBin) {
+    args.push("--js-runtimes", `deno:${denoBin}`);
+  }
+  return args;
 }
 
 function selectSubtitleLanguages(

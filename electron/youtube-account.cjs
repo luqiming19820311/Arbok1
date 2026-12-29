@@ -84,8 +84,8 @@ function createYoutubeAccount({ dialog, binary, proxy, native, execute = run }) 
     return status();
   }
 
-  async function browser() {
-    if (selected) return verified ? selected[0] : undefined;
+  async function browser({ nativeOnly = false } = {}) {
+    if (selected) return !nativeOnly && verified ? selected[0] : undefined;
     return native?.authorization();
   }
 

@@ -879,8 +879,8 @@ export function updateEpisodeFields(
     downloadStatus?: string;
     subtitleStatus?: string;
     mediaType?: "audio" | "video";
-    audioUrl?: string;
-    videoUrl?: string;
+    audioUrl?: string | null;
+    videoUrl?: string | null;
     streamExpiresAt?: number;
     coverUrl?: string;
     description?: string;
@@ -977,13 +977,13 @@ export function updateEpisodeFields(
       episodeId
     );
   }
-  if (typeof patch.audioUrl === "string") {
+  if (patch.audioUrl !== undefined) {
     db.prepare("UPDATE episodes SET audio_url = ? WHERE id = ?").run(
       patch.audioUrl,
       episodeId
     );
   }
-  if (typeof patch.videoUrl === "string") {
+  if (patch.videoUrl !== undefined) {
     db.prepare("UPDATE episodes SET video_url = ? WHERE id = ?").run(
       patch.videoUrl,
       episodeId

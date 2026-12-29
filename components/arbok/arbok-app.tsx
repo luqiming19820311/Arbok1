@@ -1767,11 +1767,16 @@ export function ArbokApp({
   function handleMediaError() {
     setIsBuffering(false);
     setIsPlaying(false);
-    setMediaError("媒体流加载失败，请检查网络连接、代理设置或 B站登录态后重试。");
+    setMediaError(
+      currentEpisode.platform === "youtube"
+        ? "YouTube 媒体流加载失败，请检查网络连接、代理设置或「偏好设置 → 账号鉴权」中的 YouTube 登录状态后重试。"
+        : "媒体流加载失败，请检查网络连接、代理设置或 B站登录态后重试。"
+    );
   }
 
   function handleRetryPlayback() {
     setMediaError(null);
+    setYtEmbedFallbackEpId(null);
     pendingSeekRef.current = currentEpisode.positionSec;
     setStreamVersion((v) => v + 1);
     setIsPlaying(true);
@@ -5922,7 +5927,7 @@ export function ArbokApp({
               onYouTubeEnded={handleMediaEnded}
               onYouTubeEmbedUnavailable={() => {
                 setYtEmbedFallbackEpId(currentEpisode.id);
-                toaster.info("该视频禁止嵌入播放，已自动切换至本地流代理");
+                toaster.info("YouTube 内嵌播放器暂不可用，已自动切换至本地流代理");
               }}
               onSkip={handleSkip}
               onSeek={handleSeek}

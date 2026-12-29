@@ -9,6 +9,7 @@ vi.mock("./adapters/youtube-auth", () => ({ requestSubtitleBrowser: vi.fn() }));
 vi.mock("./adapters/youtube-dlp", () => ({
   findYtDlp: () => "yt-dlp",
   buildProxyArgs: () => ["--proxy", "http://localhost:1234"],
+  buildJsRuntimeArgs: () => [],
 }));
 
 const run = vi.mocked(runIsolatedSubprocess);

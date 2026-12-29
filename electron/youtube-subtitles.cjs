@@ -4,9 +4,9 @@ async function handleSubtitleRequest(child, dialog, message, account) {
     if (child.pid) child.postMessage({ type: "youtube-subtitle-reply", id: message.id, browser });
   };
   let connected;
-  try { connected = await account?.browser(); } catch { /* Allow one-off login below. */ }
+  try { connected = await account?.browser({ nativeOnly: Boolean(message.nativeOnly) }); } catch { /* Allow one-off login below. */ }
   if (connected) return reply(connected);
-  if (!message.prompt) return reply();
+  if (!message.prompt || message.nativeOnly) return reply();
 
   const operation = message.audio ? "下载转写音频" : "拉取官方字幕";
   const browsers = ["chrome", "edge", "firefox", "safari"];

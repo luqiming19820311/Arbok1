@@ -6,7 +6,7 @@ import { loadPublisherCaptions } from "./youtube-publisher";
 import { withYoutubeSession } from "./youtube-session";
 import { requestSubtitleBrowser } from "./youtube-auth";
 import { parseSrtOrVtt, runIsolatedSubprocess } from "../asr";
-import { buildProxyArgs, fetchBestYouTubeSubtitle, findYtDlp, type YtDlpVideoInfo } from "./youtube-dlp";
+import { buildJsRuntimeArgs, buildProxyArgs, fetchBestYouTubeSubtitle, findYtDlp, type YtDlpVideoInfo } from "./youtube-dlp";
 import { extractYouTubeVideoIdFromUrl } from "./youtube-page";
 import { lookupPlayer } from "./youtube-player";
 
@@ -44,6 +44,7 @@ export async function fetchYouTubeCaptions(
         ...authArgs, "--no-simulate", "--write-subs", "--write-auto-subs",
         "--sub-format", "json3/vtt", "-o", "track.%(ext)s",
       ] : []),
+      ...buildJsRuntimeArgs(),
       ...buildProxyArgs(), `https://www.youtube.com/watch?v=${id}`,
     ], { cwd, signal: AbortSignal.timeout(browser ? 60_000 : 15_000) }));
     // Some tracks require the same session for both discovery and download.

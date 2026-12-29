@@ -86,7 +86,7 @@ export function bytesToMb(bytes: number): number {
 export function inspectStorageUsage(): StorageUsage {
   const tempFiles = scanDirectoryFiles(getAudioCacheDir());
   const offlineFiles = scanDirectoryFiles(getOfflineDir()).filter(
-    (f) => !f.filePath.endsWith(".part")
+    (f) => !f.filePath.endsWith(".part") && !f.filePath.endsWith(".part.meta")
   );
   const localFiles = scanDirectoryFiles(getLocalMediaDir());
 

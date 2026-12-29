@@ -117,6 +117,7 @@ import type {
   VideoSubtitleStyle,
 } from "./types";
 import { VideoOverlayControls } from "./video-overlay-controls";
+import { useHlsVideo } from "@/lib/arbok/use-hls-video";
 import {
   YouTubeHdPlayer,
   type YouTubeHdPlayerHandle,
@@ -428,6 +429,28 @@ export function ImmersivePlayer({
   onToggleRefinePause,
 }: ImmersivePlayerProps) {
   const subSearch = "";
+  const youtubeFallbackHlsUrl =
+    !youtubeVideoId &&
+    videoStreamUrl &&
+    episode.platform === "youtube" &&
+    !episode.isOffline
+      ? `/api/episodes/${encodeURIComponent(episode.id)}/hls${
+          videoStreamUrl.includes("&v=")
+            ? `?v=${encodeURIComponent(videoStreamUrl.split("&v=")[1]?.split("&")[0] ?? "0")}`
+            : ""
+        }`
+      : null;
+
+  const { isHlsHandledError } = useHlsVideo({
+    videoRef,
+    hlsUrl: youtubeFallbackHlsUrl,
+    fallbackUrl: videoStreamUrl,
+    videoQuality,
+    isPlaying,
+    attachKey: `${pipActive ? pipMode : "inline"}`,
+    onActualQualityChange: onYouTubeActualQualityChange,
+  });
+
   const episodeChapters = useMemo(
     () => resolveEpisodeChapters(episode),
     [episode]
@@ -1215,7 +1238,7 @@ export function ImmersivePlayer({
                           videoStreamUrl && (
                             <video
                               ref={videoRef}
-                              src={videoStreamUrl}
+                              src={youtubeFallbackHlsUrl ? undefined : videoStreamUrl}
                               poster={episode.coverUrl}
                               playsInline
                               preload="metadata"
@@ -1235,7 +1258,10 @@ export function ImmersivePlayer({
                               onCanPlay={onVideoCanPlay}
                               onPlaying={onVideoCanPlay}
                               onEnded={onVideoEnded}
-                              onError={onVideoError}
+                              onError={(e) => {
+                                if (isHlsHandledError(e.nativeEvent)) return;
+                                onVideoError();
+                              }}
                             />
                           )
                         )}

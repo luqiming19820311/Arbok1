@@ -13,6 +13,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.3-beta.5",
+    date: "2026-12-27",
+    items: [
+      { kind: "new", text: "YouTube 登录弹窗新增底部操作栏（刷新、取消、我已登录立即检测）与实时检测状态提示。" },
+      { kind: "fix", text: "YouTube 高清内嵌播放器在网络层自动注入已登录会话 Cookie，并新增 1080P/4K HLS 本地代理兜底（hls.js），彻底解决回退本地流代理后只有 360P 的问题。" },
+      { kind: "improve", text: "参考 SubCast 与 Sip 优化 yt-dlp web_safari/tv/web 多客户端回退、JS 运行时、原声音轨过滤、Cookie Jar 格式与并发请求去重。" },
+    ],
+  },
+  {
     version: "0.3.3-beta.4",
     date: "2026-12-27",
     items: [

@@ -2,10 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Episode } from "@/components/arbok/types";
 import { resolveBilibiliStream } from "./adapters/bilibili";
-import { resolveYouTubeStreamAndSubtitles } from "./adapters/youtube";
+import {
+  isHlsManifestUrl,
+  parseYouTubeHardExpiry,
+  parseYouTubeStreamExpiry,
+  resolveYouTubeStreamAndSubtitles,
+} from "./adapters/youtube";
+import { cacheEpisodeHlsManifest, getEpisodeHlsEpoch } from "./hls-proxy";
 import { getEpisodeById, replaceEpisodeTranscript, updateEpisodeFields } from "./db";
 import { getSecret } from "./keychain";
 import { proxyFetch } from "./proxy";
+import {
+  bumpEpisodeVideoVersion,
+  getEpisodeVideoVersion,
+  getRememberedStreamExpiry,
+  getRememberedStreamHeaders,
+  isAllowedMediaMime,
+  rememberStreamExpiry,
+  rememberStreamHeaders,
+} from "./stream-headers";
 
 const PROXY_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -110,10 +125,12 @@ function serveLocalFileWithRange(
 
 function upstreamHeadersForPlatform(
   platform: Episode["platform"],
-  rangeHeader: string | null
+  rangeHeader: string | null,
+  targetUrl?: string
 ): Record<string, string> {
+  const formatHeaders = getRememberedStreamHeaders(targetUrl);
   const headers: Record<string, string> = {
-    "User-Agent": PROXY_UA,
+    "User-Agent": (platform === "youtube" && formatHeaders?.["User-Agent"]) || PROXY_UA,
   };
   if (rangeHeader) {
     headers.Range = rangeHeader;
@@ -132,51 +149,113 @@ function upstreamHeadersForPlatform(
 }
 
 const resolvedQualityByEpisode = new Map<string, string>();
+const inFlightStreamRefresh = new Map<string, Promise<{ audioUrl?: string; videoUrl?: string }>>();
+
+export { getRememberedStreamHeaders, rememberStreamHeaders };
 
 async function refreshEpisodeStreamUrls(
   ep: Episode,
   fetchImpl: typeof fetch,
-  quality?: string
+  quality?: string,
+  force = false,
+  mode: "video" | "audio" = "video",
+  preferAndroidFallback = false
 ): Promise<{ audioUrl?: string; videoUrl?: string }> {
-  if (ep.platform === "youtube") {
-    const resolved = await resolveYouTubeStreamAndSubtitles(ep.pageUrl, {
-      fetchSubtitles: ep.transcript.length === 0,
-      quality,
-      fetchImpl,
-    });
-    updateEpisodeFields(ep.id, {
-      audioUrl: resolved.audioUrl,
-      videoUrl: resolved.videoUrl,
-      streamExpiresAt: resolved.streamExpiresAt,
-      durationSec: resolved.durationSec || ep.durationSec,
-    });
-    if (quality) resolvedQualityByEpisode.set(ep.id, quality);
-    if (ep.transcript.length === 0 && resolved.transcript.length > 0) {
-      replaceEpisodeTranscript(ep.id, resolved.transcript);
-    }
-    return { audioUrl: resolved.audioUrl, videoUrl: resolved.videoUrl };
-  }
+  const key = `${ep.id}:${mode}:${quality ?? ""}:${force ? "force" : "normal"}:${preferAndroidFallback ? "android" : "std"}`;
+  const existing = inFlightStreamRefresh.get(key);
+  if (existing) return existing;
 
-  if (ep.platform === "bilibili") {
-    const resolved = await resolveBilibiliStream(ep.pageUrl, {
-      fetchSubtitles: ep.transcript.length === 0,
-      quality,
-      fetchImpl,
-    });
-    updateEpisodeFields(ep.id, {
-      audioUrl: resolved.audioUrl,
-      videoUrl: resolved.videoUrl,
-      streamExpiresAt: resolved.streamExpiresAt,
-      durationSec: resolved.durationSec || ep.durationSec,
-    });
-    if (quality) resolvedQualityByEpisode.set(ep.id, quality);
-    if (ep.transcript.length === 0 && resolved.transcript.length > 0) {
-      replaceEpisodeTranscript(ep.id, resolved.transcript);
+  const task = (async () => {
+    if (ep.platform === "youtube") {
+      const hlsEpochBefore = getEpisodeHlsEpoch(ep.id);
+      const videoVerBefore = getEpisodeVideoVersion(ep.id);
+      const resolved = await resolveYouTubeStreamAndSubtitles(ep.pageUrl, {
+        fetchSubtitles: false,
+        quality,
+        fetchImpl,
+        needHls: false,
+        needDirectVideo: mode === "video",
+        needAudio: mode === "audio",
+        preferAndroidFallback,
+      });
+      rememberStreamHeaders(resolved.videoUrl, resolved.videoHeaders);
+      rememberStreamHeaders(resolved.audioUrl, resolved.audioHeaders);
+      rememberStreamExpiry(
+        resolved.videoUrl,
+        resolved.videoUrl && parseYouTubeHardExpiry(resolved.videoUrl) !== null
+          ? parseYouTubeStreamExpiry(resolved.videoUrl)
+          : resolved.streamExpiresAt
+      );
+      rememberStreamExpiry(
+        resolved.audioUrl,
+        resolved.audioUrl && parseYouTubeHardExpiry(resolved.audioUrl) !== null
+          ? parseYouTubeStreamExpiry(resolved.audioUrl)
+          : resolved.streamExpiresAt
+      );
+      cacheEpisodeHlsManifest(
+        ep.id,
+        resolved.hlsManifestUrl,
+        resolved.streamExpiresAt,
+        resolved.hlsHeaders,
+        { expectedEpoch: hlsEpochBefore, preserveFresh: true }
+      );
+      // Re-read the latest DB row and video version so an earlier audio refresh never
+      // overwrites a newer video refresh's URL or expiry (even when audio response includes a 360p muxed URL).
+      const latestEp = getEpisodeById(ep.id) ?? ep;
+      const videoUnchanged = getEpisodeVideoVersion(ep.id) === videoVerBefore;
+      const shouldWriteVideo =
+        mode === "video" ||
+        (Boolean(resolved.videoUrl) && videoUnchanged && !latestEp.videoUrl);
+      const shouldUpdateExpiry =
+        mode === "video" || (videoUnchanged && !latestEp.videoUrl);
+      if (shouldWriteVideo) {
+        bumpEpisodeVideoVersion(ep.id);
+      }
+      updateEpisodeFields(ep.id, {
+        audioUrl: resolved.audioUrl ?? undefined,
+        ...(shouldWriteVideo
+          ? { videoUrl: resolved.videoUrl ?? null }
+          : {}),
+        ...(shouldUpdateExpiry ? { streamExpiresAt: resolved.streamExpiresAt } : {}),
+        durationSec: resolved.durationSec || latestEp.durationSec,
+      });
+      if (mode === "video" && quality) resolvedQualityByEpisode.set(ep.id, quality);
+      if (ep.transcript.length === 0 && resolved.transcript.length > 0) {
+        replaceEpisodeTranscript(ep.id, resolved.transcript);
+      }
+      return { audioUrl: resolved.audioUrl, videoUrl: resolved.videoUrl };
     }
-    return { audioUrl: resolved.audioUrl, videoUrl: resolved.videoUrl };
-  }
 
-  return { audioUrl: ep.audioUrl, videoUrl: ep.videoUrl };
+    if (ep.platform === "bilibili") {
+      const resolved = await resolveBilibiliStream(ep.pageUrl, {
+        fetchSubtitles: ep.transcript.length === 0,
+        quality,
+        fetchImpl,
+      });
+      updateEpisodeFields(ep.id, {
+        audioUrl: resolved.audioUrl,
+        videoUrl: resolved.videoUrl,
+        streamExpiresAt: resolved.streamExpiresAt,
+        durationSec: resolved.durationSec || ep.durationSec,
+      });
+      if (quality) resolvedQualityByEpisode.set(ep.id, quality);
+      if (ep.transcript.length === 0 && resolved.transcript.length > 0) {
+        replaceEpisodeTranscript(ep.id, resolved.transcript);
+      }
+      return { audioUrl: resolved.audioUrl, videoUrl: resolved.videoUrl };
+    }
+
+    return { audioUrl: ep.audioUrl, videoUrl: ep.videoUrl };
+  })();
+
+  inFlightStreamRefresh.set(key, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlightStreamRefresh.get(key) === task) {
+      inFlightStreamRefresh.delete(key);
+    }
+  }
 }
 
 function isVideoFilePath(filePath: string): boolean {
@@ -225,18 +304,26 @@ export async function proxyEpisodeMediaStream(
 
   const doFetch = options.fetchImpl ?? proxyFetch;
   try {
+    const requireDirectVideo = options.mode === "video" && ep.platform === "youtube";
+    let targetUrl = requireDirectVideo
+      ? ep.videoUrl
+      : options.mode === "video"
+        ? ep.videoUrl ?? ep.audioUrl
+        : ep.audioUrl ?? ep.videoUrl;
+    const rememberedExp = getRememberedStreamExpiry(targetUrl);
+    const urlSignedExp =
+      ep.platform === "youtube" && targetUrl && parseYouTubeHardExpiry(targetUrl) !== null
+        ? parseYouTubeStreamExpiry(targetUrl)
+        : undefined;
+    const effectiveExpiry = rememberedExp ?? urlSignedExp ?? ep.streamExpiresAt;
     const expired =
-      typeof ep.streamExpiresAt === "number" && ep.streamExpiresAt < Date.now();
+      typeof effectiveExpiry === "number" && effectiveExpiry < Date.now();
     const qualityChanged =
       options.mode === "video" &&
       Boolean(options.quality) &&
       (ep.platform === "bilibili" || ep.platform === "youtube") &&
       resolvedQualityByEpisode.has(ep.id) &&
       resolvedQualityByEpisode.get(ep.id) !== options.quality;
-    let targetUrl =
-      options.mode === "video"
-        ? ep.videoUrl ?? ep.audioUrl
-        : ep.audioUrl ?? ep.videoUrl;
 
     // Companion YouTube video linked to a podcast/xiaoyuzhou episode:
     // keep the canonical YouTube watch URL in DB (for IFrame embed) and resolve
@@ -251,48 +338,115 @@ export async function proxyEpisodeMediaStream(
         fetchSubtitles: false,
         quality: options.quality,
         fetchImpl: doFetch,
+        needHls: false,
       });
-      targetUrl = resolved.videoUrl ?? resolved.audioUrl ?? ep.audioUrl;
-    } else if (!targetUrl || expired || qualityChanged) {
-      const fresh = await refreshEpisodeStreamUrls(ep, doFetch, options.quality);
+      rememberStreamHeaders(resolved.videoUrl, resolved.videoHeaders);
+      rememberStreamHeaders(resolved.audioUrl, resolved.audioHeaders);
       targetUrl =
         options.mode === "video"
+          ? resolved.videoUrl
+          : resolved.audioUrl ?? resolved.videoUrl ?? ep.audioUrl;
+    } else if (
+      !targetUrl ||
+      expired ||
+      qualityChanged ||
+      (requireDirectVideo && isHlsManifestUrl(targetUrl))
+    ) {
+      const fresh = await refreshEpisodeStreamUrls(ep, doFetch, options.quality, false, options.mode);
+      targetUrl = requireDirectVideo
+        ? fresh.videoUrl
+        : options.mode === "video"
           ? fresh.videoUrl ?? fresh.audioUrl
           : fresh.audioUrl ?? fresh.videoUrl;
     } else if (options.quality && !resolvedQualityByEpisode.has(ep.id)) {
       resolvedQualityByEpisode.set(ep.id, options.quality);
     }
 
-    if (!targetUrl) {
+    if (!targetUrl || (requireDirectVideo && isHlsManifestUrl(targetUrl))) {
+      if (requireDirectVideo) updateEpisodeFields(ep.id, { videoUrl: null });
       return Response.json(
         { error: "未能获取该单集的有效媒体流地址，请检查代理或登录状态" },
         { status: 502 }
       );
     }
 
+    const isInvalidVideoResponse = (res: Response, url: string) => {
+      if (ep.platform !== "youtube") return false;
+      if (requireDirectVideo) {
+        return (
+          isHlsManifestUrl(res.url || url) ||
+          !isAllowedMediaMime(res.headers.get("content-type"), "video")
+        );
+      }
+      return (
+        isHlsManifestUrl(res.url || url) ||
+        !isAllowedMediaMime(res.headers.get("content-type"), "audio")
+      );
+    };
+
     let upstream = await doFetch(targetUrl, {
-      headers: upstreamHeadersForPlatform(ep.platform, options.rangeHeader),
+      headers: upstreamHeadersForPlatform(ep.platform, options.rangeHeader, targetUrl),
       redirect: "follow",
     });
 
     if (
-      (upstream.status === 403 || upstream.status === 410) &&
+      (upstream.status === 403 || upstream.status === 410 || isInvalidVideoResponse(upstream, targetUrl)) &&
       (ep.platform === "youtube" || ep.platform === "bilibili")
     ) {
-      const fresh = await refreshEpisodeStreamUrls(ep, doFetch, options.quality);
-      const retryUrl =
-        options.mode === "video"
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // Ignore cancel error.
+      }
+      if (requireDirectVideo) {
+        updateEpisodeFields(ep.id, { videoUrl: null });
+      }
+      const preferAndroid =
+        ep.platform === "youtube" && (upstream.status === 403 || upstream.status === 410);
+      const fresh = await refreshEpisodeStreamUrls(
+        ep,
+        doFetch,
+        options.quality,
+        true,
+        options.mode,
+        preferAndroid
+      );
+      const retryUrl = requireDirectVideo
+        ? fresh.videoUrl
+        : options.mode === "video"
           ? fresh.videoUrl ?? fresh.audioUrl
           : fresh.audioUrl ?? fresh.videoUrl;
-      if (retryUrl) {
+      if (retryUrl && (!requireDirectVideo || !isHlsManifestUrl(retryUrl))) {
+        targetUrl = retryUrl;
         upstream = await doFetch(retryUrl, {
-          headers: upstreamHeadersForPlatform(ep.platform, options.rangeHeader),
+          headers: upstreamHeadersForPlatform(ep.platform, options.rangeHeader, retryUrl),
           redirect: "follow",
         });
+      } else if (requireDirectVideo) {
+        updateEpisodeFields(ep.id, { videoUrl: null });
+        return Response.json(
+          { error: "当前视频暂无可用的直连 MP4 流" },
+          { status: 502 }
+        );
       }
     }
 
+    if (isInvalidVideoResponse(upstream, targetUrl)) {
+      if (requireDirectVideo) {
+        updateEpisodeFields(ep.id, { videoUrl: null });
+      } else if (ep.platform === "youtube") {
+        updateEpisodeFields(ep.id, { audioUrl: null });
+      }
+      return Response.json(
+        { error: "上游仅返回纯音频或非媒体响应，无法用于当前播放模式" },
+        { status: 502 }
+      );
+    }
+
     if (!upstream.ok && upstream.status !== 206) {
+      if (requireDirectVideo) {
+        updateEpisodeFields(ep.id, { videoUrl: null });
+      }
       return Response.json(
         { error: `上游媒体流返回 ${upstream.status}` },
         { status: 502 }

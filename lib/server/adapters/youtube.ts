@@ -15,9 +15,12 @@ import {
 } from "./youtube-fast";
 
 import {
-  buildProxyArgs, fetchBestYouTubeSubtitle, findYtDlp,
+  buildJsRuntimeArgs, buildProxyArgs, fetchBestYouTubeSubtitle, findYtDlp,
   type YtDlpFormat, type YtDlpVideoInfo,
 } from "./youtube-dlp";
+import { requestSubtitleBrowser } from "./youtube-auth";
+import { extractYouTubeVideoIdFromUrl } from "./youtube-page";
+import { withYoutubeSession } from "./youtube-session";
 
 function qualityToTargetHeight(quality?: string): number {
   switch (quality) {
@@ -51,7 +54,18 @@ export function pickStreamsFromFormats(
 ): {
   videoUrl?: string;
   audioUrl?: string;
+  hlsManifestUrl?: string;
+  videoHeaders?: Record<string, string>;
+  audioHeaders?: Record<string, string>;
+  hlsHeaders?: Record<string, string>;
 } {
+  const hlsFormat = formats.find(
+    (f) =>
+      (f.protocol === "m3u8_native" ||
+        f.protocol === "m3u8" ||
+        Boolean(f.url?.includes(".m3u8"))) &&
+      Boolean(f.manifest_url || f.url)
+  );
   const httpFormats = formats.filter(
     (f) =>
       f.url &&
@@ -96,12 +110,19 @@ export function pickStreamsFromFormats(
     .sort((a, b) => {
       const prefDiff = audioTrackPreferenceScore(b) - audioTrackPreferenceScore(a);
       if (prefDiff !== 0) return prefDiff;
+      const drcDiff = Number(Boolean(a.format_id?.endsWith("-drc"))) - Number(Boolean(b.format_id?.endsWith("-drc")));
+      if (drcDiff !== 0) return drcDiff;
       return (b.tbr ?? 0) - (a.tbr ?? 0);
     });
 
+  const chosenAudio = audioOnly[0] ?? bestMuxed;
   return {
     videoUrl: bestMuxed?.url,
-    audioUrl: audioOnly[0]?.url ?? bestMuxed?.url,
+    audioUrl: chosenAudio?.url,
+    hlsManifestUrl: hlsFormat?.manifest_url ?? hlsFormat?.url,
+    videoHeaders: bestMuxed?.http_headers,
+    audioHeaders: chosenAudio?.http_headers,
+    hlsHeaders: hlsFormat?.http_headers,
   };
 }
 
@@ -153,12 +174,52 @@ function flattenYtDlpEntries(entries: YtDlpVideoInfo[] = []): YtDlpVideoInfo[] {
   return out;
 }
 
+export function isHlsManifestUrl(url?: string): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  return lower.includes(".m3u8") || lower.includes("/manifest/hls");
+}
+
+export function parseYouTubeHardExpiry(url?: string): number | null {
+  if (!url) return null;
+  const match = url.match(/(?:[?&]expire=|\/expire\/)(\d{9,11})/);
+  if (!match) return null;
+  const expireMs = Number.parseInt(match[1], 10) * 1000;
+  if (!Number.isFinite(expireMs) || expireMs <= 0) return null;
+  return expireMs;
+}
+
+export function parseYouTubeStreamExpiry(url?: string): number {
+  const now = Date.now();
+  const fallback = now + 4 * 3600 * 1000;
+  const expireMs = parseYouTubeHardExpiry(url);
+  if (expireMs === null) return fallback;
+  if (expireMs <= now) return expireMs;
+  // Refresh 20 minutes before YouTube's signed URL expires, never past expireMs itself.
+  return Math.min(expireMs, Math.max(now + 60_000, expireMs - 20 * 60 * 1000));
+}
+
 export async function resolveYouTubeStreamAndSubtitles(
   videoUrl: string,
-  options?: { fetchSubtitles?: boolean; quality?: string; fetchImpl?: typeof fetch }
+  options?: {
+    fetchSubtitles?: boolean;
+    quality?: string;
+    fetchImpl?: typeof fetch;
+    needHls?: boolean;
+    needDirectVideo?: boolean;
+    needAudio?: boolean;
+    preferAndroidFallback?: boolean;
+    attemptTimeoutMs?: number;
+    totalTimeoutMs?: number;
+    deadlineMs?: number;
+  }
 ): Promise<{
   videoUrl?: string;
   audioUrl?: string;
+  hlsManifestUrl?: string;
+  videoHeaders?: Record<string, string>;
+  audioHeaders?: Record<string, string>;
+  hlsHeaders?: Record<string, string>;
   durationSec: number;
   coverUrl?: string;
   title?: string;
@@ -169,47 +230,261 @@ export async function resolveYouTubeStreamAndSubtitles(
   transcript: TranscriptSegment[];
   streamExpiresAt: number;
 }> {
+  const attemptTimeoutMs = options?.attemptTimeoutMs ?? 45_000;
+  const totalDeadline =
+    options?.deadlineMs !== undefined
+      ? options.deadlineMs
+      : options?.totalTimeoutMs !== undefined
+        ? Date.now() + options.totalTimeoutMs
+        : null;
+  const nextAttemptTimeout = (): number | null => {
+    if (totalDeadline === null) return attemptTimeoutMs;
+    const remaining = totalDeadline - Date.now();
+    if (remaining <= 1000) return null;
+    return Math.min(attemptTimeoutMs, remaining);
+  };
+
   const ytdlp = findYtDlp();
   const baseArgs = [
+    "--ignore-config",
     "--dump-single-json",
     "--no-warnings",
     "--no-playlist",
+    "--socket-timeout",
+    "15",
+    "--extractor-retries",
+    "1",
+    ...buildJsRuntimeArgs(),
     ...buildProxyArgs(),
   ];
 
-  /* Prefer YouTube android client because its direct MP4 URLs allow unrestricted Range seeking without 403. */
+  const videoId = extractYouTubeVideoIdFromUrl(videoUrl);
+  // Automatic playback may reuse the in-app Arbok YouTube session cookie jar,
+  // but must never silently read an external browser's cookie DB (which is scoped
+  // solely to manual subtitle/audio transcription per user consent).
+  const authTimeoutMs =
+    totalDeadline !== null
+      ? Math.max(500, Math.min(8_000, totalDeadline - Date.now()))
+      : undefined;
+  const rawAuth = videoId
+    ? authTimeoutMs !== undefined
+      ? await requestSubtitleBrowser(videoId, false, false, true, authTimeoutMs)
+      : await requestSubtitleBrowser(videoId, false, false, true)
+    : undefined;
+  const auth = rawAuth && typeof rawAuth === "object" ? rawAuth : undefined;
+
   let info: YtDlpVideoInfo | null = null;
-  let streams: { videoUrl?: string; audioUrl?: string } = {};
-  try {
-    const { stdout } = await runIsolatedSubprocess(ytdlp, [
-      "--extractor-args",
-      "youtube:player_client=android",
-      ...baseArgs,
-      videoUrl,
-    ]);
-    const parsed = JSON.parse(stdout) as YtDlpVideoInfo;
-    const candidate = pickStreamsFromFormats(parsed.formats, options?.quality);
-    if (candidate.videoUrl || candidate.audioUrl || parsed.url) {
+  const parsedInfos: YtDlpVideoInfo[] = [];
+  let streams: {
+    videoUrl?: string;
+    audioUrl?: string;
+    hlsManifestUrl?: string;
+    videoHeaders?: Record<string, string>;
+    audioHeaders?: Record<string, string>;
+    hlsHeaders?: Record<string, string>;
+  } = {};
+  let usedAuthDefaultClient = false;
+  let usedAnonDefaultClient = false;
+
+  const mergeCandidate = (
+    parsed: YtDlpVideoInfo,
+    candidate: typeof streams,
+    preferDirectFromCandidate: boolean
+  ) => {
+    parsedInfos.push(parsed);
+    const hasFormats = Array.isArray(parsed.formats) && parsed.formats.length > 0;
+    const topUrl = parsed.url && !isHlsManifestUrl(parsed.url) ? parsed.url : undefined;
+    // Never promote yt-dlp's top-level `url` to `videoUrl` when `formats` is present
+    // (pickStreamsFromFormats already inspected all formats) or when top-level `vcodec === "none"`.
+    const topVideoUrl = !hasFormats && parsed.vcodec !== "none" ? topUrl : undefined;
+    const topAudioUrl = !hasFormats && parsed.acodec !== "none" ? topUrl : undefined;
+    const candVideo =
+      candidate.videoUrl && !isHlsManifestUrl(candidate.videoUrl)
+        ? candidate.videoUrl
+        : topVideoUrl;
+    const candAudio =
+      candidate.audioUrl && !isHlsManifestUrl(candidate.audioUrl)
+        ? candidate.audioUrl
+        : topAudioUrl;
+    if (!info && (candidate.hlsManifestUrl || candVideo || candAudio)) {
       info = parsed;
-      streams = candidate;
+    } else if (candidate.hlsManifestUrl && !streams.hlsManifestUrl) {
+      info = parsed;
     }
-  } catch {
-    info = null;
+    const takeCandHls = Boolean(candidate.hlsManifestUrl && !streams.hlsManifestUrl);
+    const takeCandVideo = Boolean(candVideo && (preferDirectFromCandidate || !streams.videoUrl));
+    const takeCandAudio = Boolean(candAudio && (preferDirectFromCandidate || !streams.audioUrl));
+    streams = {
+      hlsManifestUrl: takeCandHls ? candidate.hlsManifestUrl : streams.hlsManifestUrl,
+      hlsHeaders: takeCandHls ? candidate.hlsHeaders : streams.hlsHeaders,
+      videoUrl: takeCandVideo ? candVideo : streams.videoUrl,
+      videoHeaders: takeCandVideo
+        ? (candidate.videoUrl === candVideo ? candidate.videoHeaders : undefined)
+        : streams.videoHeaders,
+      audioUrl: takeCandAudio ? candAudio : streams.audioUrl,
+      audioHeaders: takeCandAudio
+        ? (candidate.audioUrl === candAudio ? candidate.audioHeaders : undefined)
+        : streams.audioHeaders,
+    };
+  };
+
+  const needHls = options?.needHls !== false;
+  const needDirectVideo = options?.needDirectVideo !== false;
+  const needAudio = options?.needAudio === true;
+  const preferAndroidFallback = options?.preferAndroidFallback === true;
+  const hasRequiredStreams = () =>
+    (!needDirectVideo || Boolean(streams.videoUrl)) &&
+    (!needHls || Boolean(streams.hlsManifestUrl)) &&
+    (!needAudio || Boolean(streams.audioUrl || streams.videoUrl));
+  // When retrying after an upstream 403/410 on a web-session MP4, try the Range-friendly
+  // unauthenticated Android client first before falling back to authenticated web clients.
+  if (preferAndroidFallback) {
+    const timeoutMs = nextAttemptTimeout();
+    if (timeoutMs !== null) {
+      try {
+        const { stdout } = await runIsolatedSubprocess(
+          ytdlp,
+          ["--extractor-args", "youtube:player_client=android", ...baseArgs, videoUrl],
+          { signal: AbortSignal.timeout(timeoutMs) }
+        );
+        const parsed = JSON.parse(stdout) as YtDlpVideoInfo;
+        const candidate = pickStreamsFromFormats(parsed.formats, options?.quality);
+        mergeCandidate(parsed, candidate, true);
+      } catch {
+        // Fall through to normal authenticated/anonymous attempts.
+      }
+    }
+  }
+  // When the user has connected an in-app Arbok YouTube account, prefer web_safari/tv/web
+  // for 1080P/4K HLS manifests while ensuring we also discover a direct MP4/audio fallback
+  // (for offline downloads and non-HLS playback).
+  if (auth && !hasRequiredStreams()) {
+    const authAttempts: string[][] = [
+      ["--extractor-args", "youtube:player_client=web_safari,tv,web"],
+      [],
+    ];
+    for (const extraArgs of authAttempts) {
+      const timeoutMs = nextAttemptTimeout();
+      if (timeoutMs === null) break;
+      try {
+        const { stdout } = await withYoutubeSession(auth, (authArgs) =>
+          runIsolatedSubprocess(ytdlp, [...baseArgs, ...extraArgs, ...authArgs, videoUrl], {
+            signal: AbortSignal.timeout(timeoutMs),
+          })
+        );
+        const parsed = JSON.parse(stdout) as YtDlpVideoInfo;
+        const candidate = pickStreamsFromFormats(parsed.formats, options?.quality);
+        if (extraArgs.length === 0) usedAuthDefaultClient = true;
+        mergeCandidate(parsed, candidate, true);
+        if (hasRequiredStreams()) {
+          break;
+        }
+      } catch {
+        // Try next authenticated client configuration.
+      }
+    }
+  }
+
+  /* Prefer YouTube android client for Range-friendly MP4 fallback when unauthenticated
+   * (or when authenticated clients lacked a direct videoUrl), while still
+   * discovering 1080P/4K HLS manifests via tv/web_safari/mweb if not yet found. */
+  if (!info || !hasRequiredStreams()) {
+    const anonAttempts: string[][] = [];
+    if ((needDirectVideo && !streams.videoUrl) || (needAudio && !streams.audioUrl && !streams.videoUrl)) {
+      anonAttempts.push(["--extractor-args", "youtube:player_client=android"]);
+    }
+    if (
+      (needDirectVideo && !streams.videoUrl) ||
+      (needAudio && !streams.audioUrl && !streams.videoUrl) ||
+      (needHls && !streams.hlsManifestUrl)
+    ) {
+      anonAttempts.push(["--extractor-args", "youtube:player_client=tv,web_safari,mweb"]);
+    }
+    for (const extraArgs of anonAttempts) {
+      const timeoutMs = nextAttemptTimeout();
+      if (timeoutMs === null) break;
+      try {
+        const { stdout } = await runIsolatedSubprocess(
+          ytdlp,
+          [...extraArgs, ...baseArgs, videoUrl],
+          { signal: AbortSignal.timeout(timeoutMs) }
+        );
+        const parsed = JSON.parse(stdout) as YtDlpVideoInfo;
+        const candidate = pickStreamsFromFormats(parsed.formats, options?.quality);
+        mergeCandidate(parsed, candidate, false);
+        if (hasRequiredStreams()) {
+          break;
+        }
+      } catch {
+        // Try next anonymous client configuration.
+      }
+    }
+  }
+
+  if (
+    !info ||
+    (!usedAnonDefaultClient && !hasRequiredStreams())
+  ) {
+    const timeoutMs = nextAttemptTimeout();
+    if (timeoutMs !== null) {
+      try {
+        const { stdout } = await runIsolatedSubprocess(
+          ytdlp,
+          [...baseArgs, videoUrl],
+          { signal: AbortSignal.timeout(timeoutMs) }
+        );
+        const parsed = JSON.parse(stdout) as YtDlpVideoInfo;
+        const candidate = pickStreamsFromFormats(parsed.formats, options?.quality);
+        mergeCandidate(parsed, candidate, !streams.videoUrl);
+        if (!info) info = parsed;
+        usedAnonDefaultClient = true;
+      } catch (err) {
+        if (!info) throw err;
+      }
+    }
   }
 
   if (!info) {
-    const { stdout } = await runIsolatedSubprocess(ytdlp, [
-      ...baseArgs,
-      videoUrl,
-    ]);
-    info = JSON.parse(stdout) as YtDlpVideoInfo;
-    streams = pickStreamsFromFormats(info.formats, options?.quality);
+    throw new Error("YouTube 媒体流解析超时，请检查代理或稍后重试");
   }
 
-  let subResult =
-    options?.fetchSubtitles !== false
-      ? await fetchBestYouTubeSubtitle(info, options?.fetchImpl ?? proxyFetch)
-      : { segments: [], language: detectLanguageFromText(info.title ?? "") };
+  let subResult: { segments: TranscriptSegment[]; language: "en" | "zh" } = {
+    segments: [],
+    language: detectLanguageFromText(info.title ?? ""),
+  };
+  if (options?.fetchSubtitles !== false) {
+    const uniqueInfos: YtDlpVideoInfo[] = [];
+    const seenInfos = new Set<YtDlpVideoInfo>();
+    for (const candidateInfo of [info, ...parsedInfos]) {
+      if (!candidateInfo || seenInfos.has(candidateInfo)) continue;
+      seenInfos.add(candidateInfo);
+      uniqueInfos.push(candidateInfo);
+    }
+    // Prefer manual subtitles from any attempt before falling back to auto-generated captions.
+    for (const candidateInfo of uniqueInfos) {
+      if (!candidateInfo.subtitles || Object.keys(candidateInfo.subtitles).length === 0) continue;
+      const res = await fetchBestYouTubeSubtitle(
+        { ...candidateInfo, automatic_captions: undefined },
+        options?.fetchImpl ?? proxyFetch
+      );
+      if (res.segments.length > 0) {
+        subResult = res;
+        break;
+      }
+    }
+    if (subResult.segments.length === 0) {
+      for (const candidateInfo of uniqueInfos) {
+        const res = await fetchBestYouTubeSubtitle(
+          candidateInfo,
+          options?.fetchImpl ?? proxyFetch
+        );
+        if (res.segments.length > 0) {
+          subResult = res;
+          break;
+        }
+      }
+    }
+  }
 
   if (options?.fetchSubtitles !== false && subResult.segments.length === 0) {
     try {
@@ -230,27 +505,51 @@ export async function resolveYouTubeStreamAndSubtitles(
   }
 
   if (options?.fetchSubtitles !== false && subResult.segments.length === 0) {
-    try {
-      const { stdout } = await runIsolatedSubprocess(ytdlp, [
-        ...baseArgs,
-        videoUrl,
-      ]);
-      const webInfo = JSON.parse(stdout) as YtDlpVideoInfo;
-      const webSubs = await fetchBestYouTubeSubtitle(
-        webInfo,
-        options?.fetchImpl ?? proxyFetch
+    const subFallbackCalls: Array<() => Promise<{ stdout: string }>> = [];
+    if (auth && !usedAuthDefaultClient) {
+      subFallbackCalls.push(() =>
+        withYoutubeSession(auth, (authArgs) =>
+          runIsolatedSubprocess(ytdlp, [...baseArgs, ...authArgs, videoUrl], {
+            signal: AbortSignal.timeout(attemptTimeoutMs),
+          })
+        )
       );
-      if (webSubs.segments.length > 0) {
-        subResult = webSubs;
+    }
+    if (!usedAnonDefaultClient) {
+      subFallbackCalls.push(() =>
+        runIsolatedSubprocess(ytdlp, [...baseArgs, videoUrl], {
+          signal: AbortSignal.timeout(attemptTimeoutMs),
+        })
+      );
+    }
+    for (const call of subFallbackCalls) {
+      try {
+        const { stdout } = await call();
+        const webInfo = JSON.parse(stdout) as YtDlpVideoInfo;
+        const webSubs = await fetchBestYouTubeSubtitle(
+          webInfo,
+          options?.fetchImpl ?? proxyFetch
+        );
+        if (webSubs.segments.length > 0) {
+          subResult = webSubs;
+          break;
+        }
+      } catch {
+        // Try next subtitle fallback.
       }
-    } catch {
-      // Keep empty result if web fallback also fails.
     }
   }
 
+  const finalVideoUrl = streams.videoUrl;
+  const finalAudioUrl = streams.audioUrl ?? streams.videoUrl;
+
   return {
-    videoUrl: streams.videoUrl ?? info.url,
-    audioUrl: streams.audioUrl ?? streams.videoUrl ?? info.url,
+    videoUrl: finalVideoUrl,
+    audioUrl: finalAudioUrl,
+    hlsManifestUrl: streams.hlsManifestUrl,
+    videoHeaders: streams.videoHeaders,
+    audioHeaders: streams.audioHeaders,
+    hlsHeaders: streams.hlsHeaders,
     durationSec: Math.round(info.duration ?? 0),
     coverUrl: info.thumbnail,
     title: info.title,
@@ -259,7 +558,7 @@ export async function resolveYouTubeStreamAndSubtitles(
     externalId: info.id,
     language: subResult.language,
     transcript: subResult.segments,
-    streamExpiresAt: Date.now() + 4 * 3600 * 1000,
+    streamExpiresAt: parseYouTubeStreamExpiry(streams.hlsManifestUrl ?? finalVideoUrl ?? finalAudioUrl),
   };
 }
 

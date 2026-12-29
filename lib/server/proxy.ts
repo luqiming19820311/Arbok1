@@ -1,13 +1,62 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { ProxyAgent, Socks5ProxyAgent, type Dispatcher } from "undici";
 import { getAppSettings } from "./db";
 
 let cachedMacProxy: { value: string | null; expiresAt: number } | null = null;
+let inFlightMacProxyProbe: Promise<string | null> | null = null;
 const dispatcherCache = new Map<string, Dispatcher>();
+
+function parseMacProxyOutput(out: string): string | null {
+  const getVal = (key: string): string | null => {
+    const m = out.match(new RegExp(`\\b${key}\\s*:\\s*([^\\s\\n]+)`));
+    return m ? m[1].trim() : null;
+  };
+  if (getVal("HTTPSEnable") === "1") {
+    const host = getVal("HTTPSProxy");
+    const port = getVal("HTTPSPort");
+    if (host && port) return `http://${host}:${port}`;
+  }
+  if (getVal("HTTPEnable") === "1") {
+    const host = getVal("HTTPProxy");
+    const port = getVal("HTTPPort");
+    if (host && port) return `http://${host}:${port}`;
+  }
+  if (getVal("SOCKSEnable") === "1") {
+    const host = getVal("SOCKSProxy");
+    const port = getVal("SOCKSPort");
+    if (host && port) return `socks5://${host}:${port}`;
+  }
+  return null;
+}
+
+function refreshMacSystemProxyAsync(): Promise<string | null> {
+  if (process.platform !== "darwin") return Promise.resolve(null);
+  if (inFlightMacProxyProbe) return inFlightMacProxyProbe;
+  const task = new Promise<string | null>((resolve) => {
+    execFile(
+      "/usr/sbin/scutil",
+      ["--proxy"],
+      { encoding: "utf8", timeout: 2000 },
+      (err, stdout) => {
+        const detected = err ? null : parseMacProxyOutput(String(stdout ?? ""));
+        cachedMacProxy = { value: detected, expiresAt: Date.now() + 120_000 };
+        resolve(detected);
+      }
+    );
+  }).finally(() => {
+    if (inFlightMacProxyProbe === task) inFlightMacProxyProbe = null;
+  });
+  inFlightMacProxyProbe = task;
+  return task;
+}
 
 export function detectMacSystemProxy(): string | null {
   if (process.platform !== "darwin") return null;
-  if (cachedMacProxy && cachedMacProxy.expiresAt > Date.now()) {
+  if (cachedMacProxy) {
+    if (cachedMacProxy.expiresAt <= Date.now()) {
+      // Stale-while-revalidate asynchronously so subsequent requests never block the event loop.
+      void refreshMacSystemProxyAsync();
+    }
     return cachedMacProxy.value;
   }
 
@@ -17,36 +66,17 @@ export function detectMacSystemProxy(): string | null {
       encoding: "utf8",
       timeout: 2000,
     });
-    const getVal = (key: string): string | null => {
-      const m = out.match(new RegExp(`\\b${key}\\s*:\\s*([^\\s\\n]+)`));
-      return m ? m[1].trim() : null;
-    };
-
-    if (getVal("HTTPSEnable") === "1") {
-      const host = getVal("HTTPSProxy");
-      const port = getVal("HTTPSPort");
-      if (host && port) detected = `http://${host}:${port}`;
-    }
-    if (!detected && getVal("HTTPEnable") === "1") {
-      const host = getVal("HTTPProxy");
-      const port = getVal("HTTPPort");
-      if (host && port) detected = `http://${host}:${port}`;
-    }
-    if (!detected && getVal("SOCKSEnable") === "1") {
-      const host = getVal("SOCKSProxy");
-      const port = getVal("SOCKSPort");
-      if (host && port) detected = `socks5://${host}:${port}`;
-    }
+    detected = parseMacProxyOutput(out);
   } catch {
     detected = null;
   }
 
-  cachedMacProxy = { value: detected, expiresAt: Date.now() + 30_000 };
+  cachedMacProxy = { value: detected, expiresAt: Date.now() + 120_000 };
   return detected;
 }
 
-export function resolveEffectiveProxyUrl(): string | null {
-  if (process.env.NODE_ENV === "test") return null;
+function resolveConfiguredOrEnvProxy(): { decided: boolean; value: string | null } {
+  if (process.env.NODE_ENV === "test") return { decided: true, value: null };
 
   let proxyMode: "system" | "custom" | "direct" = "system";
   let proxyUrl = "";
@@ -58,9 +88,9 @@ export function resolveEffectiveProxyUrl(): string | null {
     proxyMode = "system";
   }
 
-  if (proxyMode === "direct") return null;
+  if (proxyMode === "direct") return { decided: true, value: null };
   if (proxyMode === "custom" && proxyUrl.trim()) {
-    return proxyUrl.trim();
+    return { decided: true, value: proxyUrl.trim() };
   }
 
   const envProxy =
@@ -70,9 +100,48 @@ export function resolveEffectiveProxyUrl(): string | null {
     process.env.http_proxy ||
     process.env.ALL_PROXY ||
     process.env.all_proxy;
-  if (envProxy?.trim()) return envProxy.trim();
+  if (envProxy?.trim()) return { decided: true, value: envProxy.trim() };
 
+  return { decided: false, value: null };
+}
+
+export function resolveEffectiveProxyUrl(): string | null {
+  const fixed = resolveConfiguredOrEnvProxy();
+  if (fixed.decided) return fixed.value;
   return detectMacSystemProxy();
+}
+
+async function resolveEffectiveProxyUrlAsync(signal?: AbortSignal | null): Promise<string | null> {
+  const fixed = resolveConfiguredOrEnvProxy();
+  if (fixed.decided) return fixed.value;
+  if (process.platform !== "darwin") return null;
+  if (cachedMacProxy) {
+    if (cachedMacProxy.expiresAt <= Date.now()) {
+      void refreshMacSystemProxyAsync();
+    }
+    return cachedMacProxy.value;
+  }
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new Error("Proxy resolution aborted");
+  }
+  const probe = refreshMacSystemProxyAsync();
+  if (!signal) return probe;
+  return new Promise<string | null>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : new Error("Proxy resolution aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    probe.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
 }
 
 function getDispatcherForProxy(proxyUrl: string): Dispatcher {
@@ -104,7 +173,7 @@ export async function proxyFetch(
   init?: RequestInit
 ): Promise<Response> {
   const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  const proxyUrl = resolveEffectiveProxyUrl();
+  const proxyUrl = await resolveEffectiveProxyUrlAsync(init?.signal);
   if (!proxyUrl || isLocalhostUrl(urlStr)) {
     return fetch(input, init);
   }

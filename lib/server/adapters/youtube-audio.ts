@@ -1,7 +1,7 @@
 import { runIsolatedSubprocess } from "../asr";
 import { withYoutubeSession } from "./youtube-session";
 import { requestSubtitleBrowser } from "./youtube-auth";
-import { buildProxyArgs, findYtDlp } from "./youtube-dlp";
+import { buildJsRuntimeArgs, buildProxyArgs, findYtDlp } from "./youtube-dlp";
 
 export async function downloadYouTubeAudio(
   videoId: string,
@@ -10,9 +10,11 @@ export async function downloadYouTubeAudio(
   signal: AbortSignal
 ) {
   const binary = findYtDlp();
+  const jsArgs = typeof buildJsRuntimeArgs === "function" ? buildJsRuntimeArgs() : [];
   const download = (authArgs: string[] = []) => runIsolatedSubprocess(binary, [
     "--ignore-config", "--no-playlist", "--no-warnings", "--socket-timeout", "15",
     "--extractor-retries", "1", "-f", "bestaudio/best", "-o", output,
+    ...jsArgs,
     ...buildProxyArgs(),
     ...authArgs,
     `https://www.youtube.com/watch?v=${videoId}`,

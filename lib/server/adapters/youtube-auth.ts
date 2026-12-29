@@ -9,7 +9,13 @@ interface ParentPort {
 type Authorization = string | { jar: string };
 type Reply = { type: string; id: string; browser?: Authorization };
 
-export function requestSubtitleBrowser(videoId: string, prompt = false, audio = false): Promise<Authorization | undefined> {
+export function requestSubtitleBrowser(
+  videoId: string,
+  prompt = false,
+  audio = false,
+  nativeOnly = false,
+  timeoutMs = 60_000
+): Promise<Authorization | undefined> {
   const port = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort;
   if (!port) return Promise.resolve(undefined);
   const id = randomUUID();
@@ -23,10 +29,15 @@ export function requestSubtitleBrowser(videoId: string, prompt = false, audio = 
       if (data?.type !== "youtube-subtitle-reply" || data.id !== id) return;
       const browser = data.browser;
       if (typeof browser === "object" && browser?.jar?.startsWith("# Netscape HTTP Cookie File")) return finish(browser);
+      if (nativeOnly) return finish(undefined);
       finish(typeof browser === "string" && ["chrome", "edge", "firefox", "safari"].includes(browser) ? browser : undefined);
     }
-    const timer = setTimeout(finish, 60_000);
+    const timer = setTimeout(finish, Math.max(100, timeoutMs));
     port.on("message", receive);
-    port.postMessage({ type: "youtube-subtitle-auth", videoId, id, prompt, audio });
+    port.postMessage(
+      nativeOnly
+        ? { type: "youtube-subtitle-auth", videoId, id, prompt, audio, nativeOnly: true }
+        : { type: "youtube-subtitle-auth", videoId, id, prompt, audio }
+    );
   });
 }

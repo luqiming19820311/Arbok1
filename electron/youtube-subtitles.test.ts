@@ -55,3 +55,25 @@ test("a one-off choice requires a prompt and never authorizes the next job", asy
   await request(true);
   expect(child.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ browser: undefined }));
 });
+
+test("nativeOnly playback auth request never returns verified external browser cookies", async () => {
+  const { account, child, dialog } = setup();
+  await account.action("login");
+  expect((await account.action("verify")).state).toBe("connected");
+  expect(await account.browser()).toBe("chrome");
+  expect(await account.browser({ nativeOnly: true })).toBeUndefined();
+
+  await handleSubtitleRequest(child, dialog, {
+    type: "youtube-subtitle-auth",
+    id: "playback-1",
+    videoId: "abc12345678",
+    prompt: false,
+    audio: false,
+    nativeOnly: true,
+  }, account);
+  expect(child.postMessage).toHaveBeenLastCalledWith({
+    type: "youtube-subtitle-reply",
+    id: "playback-1",
+    browser: undefined,
+  });
+});

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
-const { app, BrowserWindow, dialog, ipcMain, Menu, net: electronNet, session, screen, shell, utilityProcess } = require("electron");
+const { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, net: electronNet, session, screen, shell, utilityProcess } = require("electron");
 const { createYoutubeAccount } = require("./youtube-account.cjs");
 const { handleSubtitleRequest } = require("./youtube-subtitles.cjs");
 const { execFile, spawn } = require("node:child_process");
@@ -132,6 +132,26 @@ function resolveMacHelperExecutable() {
   return fs.existsSync(helperBin) ? helperBin : null;
 }
 
+function ensureBundledNodeRuntime(userDataDir) {
+  if (process.platform === "win32") return null;
+  try {
+    const helperBin = resolveMacHelperExecutable() || process.execPath;
+    if (!helperBin || !fs.existsSync(helperBin)) return null;
+    const binDir = path.join(userDataDir, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const wrapperPath = path.join(binDir, "arbok-node");
+    const quoted = helperBin.replace(/'/g, "'\\''");
+    const script = `#!/bin/sh\nexec env ELECTRON_RUN_AS_NODE=1 '${quoted}' "$@"\n`;
+    if (!fs.existsSync(wrapperPath) || fs.readFileSync(wrapperPath, "utf8") !== script) {
+      fs.writeFileSync(wrapperPath, script, { mode: 0o755 });
+    }
+    fs.chmodSync(wrapperPath, 0o755);
+    return wrapperPath;
+  } catch {
+    return null;
+  }
+}
+
 async function startEmbeddedServer() {
   if (isDev && process.env.ARBOK_DEV_URL) {
     return process.env.ARBOK_DEV_URL;
@@ -147,6 +167,7 @@ async function startEmbeddedServer() {
   const userDataDir = app.getPath("userData");
   fs.mkdirSync(userDataDir, { recursive: true });
   const bundledBinDir = getBundledBinDir();
+  const bundledNodeRuntime = ensureBundledNodeRuntime(userDataDir);
 
   const baseEnv = {
     ...process.env,
@@ -155,6 +176,7 @@ async function startEmbeddedServer() {
     PORT: String(serverPort),
     ARBOK_DATA_DIR: userDataDir,
     ...(bundledBinDir ? { ARBOK_BUNDLED_BIN_DIR: bundledBinDir } : {}),
+    ...(bundledNodeRuntime ? { ARBOK_NODE_RUNTIME_PATH: bundledNodeRuntime } : {}),
     PATH: buildEnrichedPath(bundledBinDir),
   };
 
@@ -837,7 +859,7 @@ function setupAutoUpdater() {
 
 const { createNativeLogin, readBiliFollows } = require("./platform-login.cjs");
 const youtubeSession = createNativeLogin({
-  session, BrowserWindow, parent: () => mainWindow, proxy: () => buildProxyCandidates(updaterState)[0],
+  session, BrowserWindow, WebContentsView, parent: () => mainWindow, proxy: () => buildProxyCandidates(updaterState)[0],
 });
 const youtubeAccount = createYoutubeAccount({
   native: youtubeSession,
@@ -896,6 +918,81 @@ ipcMain.handle("arbok:set-update-channel", (_event, channel) => {
   }
   return updaterState.channel;
 });
+async function applyDefaultSessionProxy() {
+  if (!session?.defaultSession?.setProxy) return;
+  try {
+    if (updaterState.proxyMode === "direct") {
+      await session.defaultSession.setProxy({ mode: "direct" });
+      return;
+    }
+    if (updaterState.proxyMode === "custom" && updaterState.proxyUrl) {
+      await session.defaultSession.setProxy({
+        mode: "fixed_servers",
+        proxyRules: updaterState.proxyUrl,
+        proxyBypassRules: "localhost,127.0.0.1,<local>",
+      });
+      return;
+    }
+    const envProxy =
+      process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      process.env.HTTP_PROXY ||
+      process.env.http_proxy ||
+      process.env.ALL_PROXY ||
+      process.env.all_proxy;
+    if (envProxy && envProxy.trim()) {
+      await session.defaultSession.setProxy({
+        mode: "fixed_servers",
+        proxyRules: envProxy.trim(),
+        proxyBypassRules: "localhost,127.0.0.1,<local>",
+      });
+      return;
+    }
+    // Let Chromium follow macOS system proxy dynamically so runtime proxy switches take effect immediately.
+    await session.defaultSession.setProxy({ mode: "system" });
+  } catch {
+    // Ignore proxy setup failures on non-standard environments.
+  }
+}
+
+function setupYoutubeEmbedHeaders() {
+  const webRequest = session?.defaultSession?.webRequest;
+  if (!webRequest?.onBeforeSendHeaders) return;
+  webRequest.onBeforeSendHeaders(
+    {
+      urls: [
+        "https://www.youtube.com/s/player/*",
+        "https://www.youtube.com/embed/*",
+        "https://www.youtube.com/youtubei/*",
+        "https://www.youtube-nocookie.com/embed/*",
+      ],
+    },
+    (details, callback) => {
+      if (!mainWindow || mainWindow.isDestroyed() || details.webContentsId !== mainWindow.webContents.id) {
+        callback({ requestHeaders: details.requestHeaders });
+        return;
+      }
+      const headers = { ...details.requestHeaders };
+      const cookieHeader = youtubeSession.cookieHeaderForUrl?.(details.url) || "";
+      if (cookieHeader && details.url.startsWith("https://www.youtube.com/")) {
+        const existing = headers.Cookie || headers.cookie || "";
+        if (!existing || !/(?:^|;\s*)(?:SID|__Secure-1PSID|LOGIN_INFO)=/.test(existing)) {
+          headers.Cookie = cookieHeader;
+          delete headers.cookie;
+        }
+      }
+      if (details.url.includes("/embed/")) {
+        const ref = headers.Referer || headers.referer || "";
+        if (!ref) {
+          headers.Referer = `http://127.0.0.1:${serverPort}/`;
+          delete headers.referer;
+        }
+      }
+      callback({ requestHeaders: headers });
+    }
+  );
+}
+
 ipcMain.handle("arbok:set-proxy-config", (_event, cfg) => {
   if (cfg && typeof cfg === "object") {
     updaterState.proxyMode = normalizeProxyMode(cfg.proxyMode);
@@ -903,6 +1000,7 @@ ipcMain.handle("arbok:set-proxy-config", (_event, cfg) => {
       updaterState.proxyUrl = cfg.proxyUrl.trim();
     }
     saveUpdaterPrefs();
+    void applyDefaultSessionProxy();
   }
   return {
     proxyMode: updaterState.proxyMode,
@@ -1071,6 +1169,10 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     setupAppMenu();
+    loadUpdaterPrefs();
+    await applyDefaultSessionProxy();
+    setupYoutubeEmbedHeaders();
+    await youtubeSession.syncCookies().catch(() => {});
     try {
       const url = await startEmbeddedServer();
       await createWindow(url);

@@ -1,6 +1,6 @@
 {
   "name": "arbok",
-  "version": "0.3.3-beta.4",
+  "version": "0.3.3-beta.5",
   "private": true,
   "description": "Arbok — 支持 YouTube、哔哩哔哩、播客，配中文字幕、翻译和播报、AI 导读、AI 问答与笔记功能",
   "main": "electron/main.cjs",
@@ -67,6 +67,7 @@
     "@ui-sdk/core": "^0.1.0-beta.13",
     "@ui-sdk/react": "^0.1.0-beta.13",
     "electron-updater": "^6.8.11",
+    "hls.js": "^1.7.5",
     "lucide-react": "^1.77.0",
     "next": "16.4.6",
     "qrcode": "^1.5.4",
